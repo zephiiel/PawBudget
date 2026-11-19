@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -94,6 +95,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +103,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -109,6 +112,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
@@ -126,13 +131,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
-private val GlassLightBackground = Color(0xFFF2F5FB)
-private val GlassLightSurface = Color(0xFFE9EFF8)
-private val GlassLightPrimary = Color(0xFF4269C8)
-private val GlassLightSecondary = Color(0xFF687EA9)
-private val GlassLightTertiary = Color(0xFF7967A8)
-private val GlassLightOnSurface = Color(0xFF182238)
-private val GlassLightOutline = Color(0xFFB8C5DB)
+private val GlassLightBackground = Color.White
+private val GlassLightBlue = Color(0xFF347CAE)
+private val GlassLightBlueDarker = Color(0xFF245A82)
+private val GlassLightBlueLight = Color(0xFF79B2E3)
+private val GlassLightBlueLighter = Color(0xFFD8E9F7)
+private val GlassLightOnSurface = Color(0xFF4F5962)
+private val GlassLightMuted = Color(0xFF737C84)
+private val GlassLightGray = Color(0xFFF1F2F3)
+private val GlassLightOutline = Color(0xFFD9DDE1)
 private val GlassDarkBackground = Color(0xFF0C1220)
 private val GlassDarkSurface = Color(0xFF182337)
 private val GlassDarkPrimary = Color(0xFFAEC2FF)
@@ -164,6 +171,7 @@ private data class PdfExportRequest(
     val data: TrackerData,
     val startMonth: YearMonth,
     val endMonth: YearMonth,
+    val excludedAccounts: Set<String>,
 )
 
 private fun backupContents(data: TrackerData): String = JSONObject()
@@ -184,11 +192,11 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = !isDarkTheme
         }
         window.statusBarColor = AndroidColor.TRANSPARENT
-        window.navigationBarColor = if (isDarkTheme) 0xFF0C1220.toInt() else 0xFFF2F5FB.toInt()
+        window.navigationBarColor = if (isDarkTheme) 0xFF0C1220.toInt() else AndroidColor.WHITE
         val windowBackground = if (isDarkTheme) {
             intArrayOf(0xFF0C1220.toInt(), 0xFF182337.toInt(), 0xFF0C1220.toInt())
         } else {
-            intArrayOf(0xFFF2F5FB.toInt(), 0xFFE9EFF8.toInt(), 0xFFF2F5FB.toInt())
+            intArrayOf(AndroidColor.WHITE, AndroidColor.WHITE, AndroidColor.WHITE)
         }
         window.decorView.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
@@ -200,8 +208,32 @@ class MainActivity : ComponentActivity() {
         }
         val store = TrackerStore(this)
         setContent {
+            val systemIsDarkTheme = isSystemInDarkTheme()
+            var themeMode by remember { mutableStateOf(store.loadThemeMode()) }
+            val isDarkTheme = when (themeMode) {
+                AppThemeMode.Light -> false
+                AppThemeMode.Dark -> true
+                AppThemeMode.System -> systemIsDarkTheme
+            }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !isDarkTheme
+                    isAppearanceLightNavigationBars = !isDarkTheme
+                }
+                window.navigationBarColor =
+                        if (isDarkTheme) 0xFF0C1220.toInt() else AndroidColor.WHITE
+                val windowBackground = if (isDarkTheme) {
+                    intArrayOf(0xFF0C1220.toInt(), 0xFF182337.toInt(), 0xFF0C1220.toInt())
+                } else {
+                    intArrayOf(AndroidColor.WHITE, AndroidColor.WHITE, AndroidColor.WHITE)
+                }
+                window.decorView.background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    windowBackground,
+                )
+            }
             MaterialTheme(
-                colorScheme = if (isSystemInDarkTheme()) {
+                colorScheme = if (isDarkTheme) {
                     darkColorScheme(
                         primary = GlassDarkPrimary,
                         onPrimary = Color(0xFF14264D),
@@ -220,20 +252,35 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     lightColorScheme(
-                        primary = GlassLightPrimary,
-                        onPrimary = Color.White,
-                        secondary = GlassLightSecondary,
-                        onSecondary = Color.White,
-                        tertiary = GlassLightTertiary,
-                        onTertiary = Color.White,
+                        primary = GlassLightBlue,
+                        onPrimary = GlassLightBackground,
+                        primaryContainer = GlassLightGray,
+                        onPrimaryContainer = GlassLightOnSurface,
+                        inversePrimary = GlassLightBlue,
+                        secondary = GlassLightBlue,
+                        onSecondary = GlassLightBackground,
+                        secondaryContainer = GlassLightGray,
+                        onSecondaryContainer = GlassLightOnSurface,
+                        tertiary = GlassLightBlue,
+                        onTertiary = GlassLightBackground,
+                        tertiaryContainer = GlassLightGray,
+                        onTertiaryContainer = GlassLightOnSurface,
                         background = GlassLightBackground,
                         onBackground = GlassLightOnSurface,
-                        surface = Color(0xF7FFFFFF),
+                        surface = Color.White,
                         onSurface = GlassLightOnSurface,
-                        surfaceVariant = GlassLightSurface,
-                        onSurfaceVariant = Color(0xFF52617A),
+                        surfaceVariant = GlassLightGray,
+                        onSurfaceVariant = GlassLightMuted,
+                        surfaceTint = GlassLightBlue,
+                        inverseSurface = GlassLightOnSurface,
+                        inverseOnSurface = GlassLightBackground,
                         outline = GlassLightOutline,
-                        error = Color(0xFFB3261E),
+                        outlineVariant = GlassLightOutline,
+                        scrim = Color(0xFF202020),
+                        error = GlassLightBlue,
+                        onError = GlassLightBackground,
+                        errorContainer = GlassLightGray,
+                        onErrorContainer = GlassLightOnSurface,
                     )
                 },
                 shapes = Shapes(
@@ -242,7 +289,21 @@ class MainActivity : ComponentActivity() {
                     large = RoundedCornerShape(30.dp),
                 ),
             ) {
-                PawBudgetApp(store)
+                PawBudgetApp(
+                    store = store,
+                    isDarkTheme = isDarkTheme,
+                    themeMode = themeMode,
+                    onThemeModeChange = { selectedMode ->
+                        try {
+                            store.saveThemeMode(selectedMode)
+                            themeMode = selectedMode
+                            null
+                        } catch (error: Exception) {
+                            android.util.Log.e("PawBudget", "Could not save theme preference.", error)
+                            error.message ?: "Could not save the theme preference."
+                        }
+                    },
+                )
             }
         }
     }
@@ -250,16 +311,24 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PawBudgetApp(store: TrackerStore) {
+private fun PawBudgetApp(
+    store: TrackerStore,
+    isDarkTheme: Boolean,
+    themeMode: AppThemeMode,
+    onThemeModeChange: (AppThemeMode) -> String?,
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val isDarkTheme = isSystemInDarkTheme()
+    val isFreshInstall = remember { !store.hasStoredTrackerData() }
     val loadResult = remember { runCatching { store.load() } }
     if (loadResult.isFailure) {
         ErrorScreen(loadResult.exceptionOrNull()?.message ?: "Could not load PawBudget data.")
         return
     }
     var data by remember { mutableStateOf(loadResult.getOrThrow()) }
+    var showOnboarding by remember {
+        mutableStateOf(store.shouldShowOnboarding(isFreshInstall, data.transactions.isEmpty()))
+    }
     var page by remember { mutableStateOf(Page.Overview) }
     var selectedMonth by remember { mutableStateOf(cycleMonth(LocalDate.now(), data.cycleStartDay)) }
     var status by remember { mutableStateOf("All changes saved") }
@@ -282,6 +351,7 @@ private fun PawBudgetApp(store: TrackerStore) {
     var showPdfExportDialog by remember { mutableStateOf(false) }
     var pdfExportStartMonth by remember { mutableStateOf(selectedMonth) }
     var pdfExportEndMonth by remember { mutableStateOf(selectedMonth) }
+    var pdfExportExcludedAccounts by remember { mutableStateOf(data.excludedAccounts.toSet()) }
     var pendingPdfExport by remember { mutableStateOf<PdfExportRequest?>(null) }
     var availableUpdate by remember { mutableStateOf<NativeUpdate?>(null) }
     var updateMessage by remember { mutableStateOf("(Up-to-date)") }
@@ -314,6 +384,33 @@ private fun PawBudgetApp(store: TrackerStore) {
         } catch (error: Exception) {
             status = error.message ?: "Could not save changes."
             false
+        }
+    }
+
+    fun finishOnboarding() {
+        try {
+            store.markOnboardingCompleted()
+            showOnboarding = false
+            status = "All changes saved"
+        } catch (error: Exception) {
+            status = error.message ?: "Could not save the onboarding preference."
+        }
+    }
+
+    fun deleteEverythingAndRestartOnboarding() {
+        try {
+            data = store.deleteEverythingAndRestartOnboarding()
+            selectedMonth = cycleMonth(LocalDate.now(), data.cycleStartDay)
+            filter = null
+            paymentTypeFilter = null
+            selectedPendingIds = emptySet()
+            selectedTodoIds = emptySet()
+            pendingBillingMoveUndo = null
+            page = Page.Overview
+            showOnboarding = true
+            status = "All data deleted."
+        } catch (error: Exception) {
+            status = error.message ?: "Could not delete the saved PawBudget data."
         }
     }
 
@@ -423,11 +520,11 @@ private fun PawBudgetApp(store: TrackerStore) {
     Scaffold(
         modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
-                listOf(
-                    colors.background,
-                    colors.surfaceVariant,
-                    colors.background,
-                ),
+                if (isDarkTheme) {
+                    listOf(colors.background, colors.surfaceVariant, colors.background)
+                } else {
+                    listOf(colors.background, colors.background, colors.background)
+                },
             ),
         ),
         contentWindowInsets = WindowInsets(left = 0.dp, top = 0.dp, right = 0.dp, bottom = 0.dp),
@@ -612,6 +709,10 @@ private fun PawBudgetApp(store: TrackerStore) {
             Page.Settings -> SettingsPage(
                 data = data,
                 status = status,
+                themeMode = themeMode,
+                onThemeModeChange = { selectedMode ->
+                    status = onThemeModeChange(selectedMode) ?: "Theme preference saved."
+                },
                 onCycleDay = { day ->
                     val todos = data.todos.map { todo ->
                         val remappedStart = periodStartFor(LocalDate.parse(todo.periodStart), day).toString()
@@ -631,10 +732,12 @@ private fun PawBudgetApp(store: TrackerStore) {
                 onExportPdf = {
                     pdfExportStartMonth = selectedMonth
                     pdfExportEndMonth = selectedMonth
+                    pdfExportExcludedAccounts = data.excludedAccounts.toSet()
                     showPdfExportDialog = true
                 },
                 onShare = ::shareBackup,
                 onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "application/octet-stream", "*/*")) },
+                onDeleteEverything = ::deleteEverythingAndRestartOnboarding,
                 currentVersion = BuildConfig.VERSION_NAME,
                 updateMessage = updateMessage,
                 availableUpdate = availableUpdate,
@@ -679,6 +782,7 @@ private fun PawBudgetApp(store: TrackerStore) {
                 val selectionIsPaid = selectedPendingTransactions.first().isPaid
                 SelectionActionBar(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
+                    isDarkTheme = isDarkTheme,
                     selectedCount = selectedPendingTransactions.size,
                     totalAmount = selectedPendingTransactions.sumOf { it.amount },
                     secondaryInfo = null,
@@ -725,6 +829,7 @@ private fun PawBudgetApp(store: TrackerStore) {
                 )
                 SelectionActionBar(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
+                    isDarkTheme = isDarkTheme,
                     selectedCount = selectedTodos.size,
                     totalAmount = selectedTodos.sumOf { it.amount ?: 0.0 },
                     secondaryInfo = "Budget after tasks · ${money(budgetAfterSelectedTodos(remainingBudget, selectedTodos))}",
@@ -776,16 +881,62 @@ private fun PawBudgetApp(store: TrackerStore) {
         }
     }
 
+    if (showOnboarding) {
+        OnboardingDialog(
+            accounts = data.accounts,
+            budgets = data.budgets.filter { it.periodStart == periodStartLabel(selectedMonth, data.cycleStartDay) },
+            defaultPeriod = periodStartLabel(selectedMonth, data.cycleStartDay),
+            cycleStartDay = data.cycleStartDay,
+            onAddAccount = { account ->
+                persist(data.copy(accounts = (data.accounts + account).sortedBy { it.lowercase(Locale.ROOT) }))
+            },
+            onAddBudget = { person, amount ->
+                persist(
+                    data.copy(
+                        budgets = data.budgets + Budget(
+                            id = UUID.randomUUID().toString(),
+                            periodStart = periodStartLabel(selectedMonth, data.cycleStartDay),
+                            person = person,
+                            amount = amount,
+                        ),
+                    ),
+                )
+            },
+            onCycleStartDayChange = { day ->
+                val oldPeriod = periodStartLabel(selectedMonth, data.cycleStartDay)
+                val updatedMonth = cycleMonth(LocalDate.now(), day)
+                val newPeriod = periodStartLabel(updatedMonth, day)
+                val todos = data.todos.map { todo ->
+                    val remappedStart = periodStartFor(LocalDate.parse(todo.periodStart), day).toString()
+                    todo.copy(periodStart = remappedStart)
+                }
+                val budgets = data.budgets.map { budget ->
+                    if (budget.periodStart == oldPeriod) budget.copy(periodStart = newPeriod) else budget
+                }
+                if (persist(data.copy(cycleStartDay = day, todos = todos, budgets = budgets))) {
+                    selectedMonth = updatedMonth
+                    true
+                } else {
+                    false
+                }
+            },
+            onFinish = ::finishOnboarding,
+        )
+    }
+
     if (showPdfExportDialog) {
         BillingCycleExportDialog(
             startMonth = pdfExportStartMonth,
             endMonth = pdfExportEndMonth,
             cycleStartDay = data.cycleStartDay,
+            accounts = (data.accounts + data.transactions.map { it.account }).distinct().sorted(),
+            excludedAccounts = pdfExportExcludedAccounts,
             onStartMonthChange = { pdfExportStartMonth = it },
             onEndMonthChange = { pdfExportEndMonth = it },
+            onExcludedAccountsChange = { pdfExportExcludedAccounts = it },
             onDismiss = { showPdfExportDialog = false },
             onExport = { startMonth, endMonth ->
-                pendingPdfExport = PdfExportRequest(data, startMonth, endMonth)
+                pendingPdfExport = PdfExportRequest(data, startMonth, endMonth, pdfExportExcludedAccounts)
                 showPdfExportDialog = false
                 val fileName = if (startMonth == endMonth) {
                     "pawbudget-${startMonth}.pdf"
@@ -967,6 +1118,252 @@ private fun addSettingOption(
 }
 
 @Composable
+private fun OnboardingDialog(
+    accounts: List<String>,
+    budgets: List<Budget>,
+    defaultPeriod: String,
+    cycleStartDay: Int,
+    onAddAccount: (String) -> Boolean,
+    onAddBudget: (String, Double) -> Boolean,
+    onCycleStartDayChange: (Int) -> Boolean,
+    onFinish: () -> Unit,
+) {
+    var step by remember { mutableStateOf(0) }
+    var accountName by remember { mutableStateOf("") }
+    var person by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun saveAccountAndContinue() {
+        val name = accountName.trim()
+        if (name.isNotEmpty()) {
+            if (accounts.any { it.equals(name, ignoreCase = true) }) {
+                error = "That account is already on your list."
+                return
+            } else if (!onAddAccount(name)) {
+                error = "Could not save this account. Please try again."
+                return
+            }
+        }
+        accountName = ""
+        error = null
+        step = 1
+    }
+
+    fun saveBudgetAndContinue() {
+        val trimmedPerson = person.trim()
+        if (trimmedPerson.isNotEmpty() || amountText.isNotBlank()) {
+            val amount = amountText.toDoubleOrNull()
+            if (trimmedPerson.isEmpty() || amount == null || !amount.isFinite() || amount <= 0) {
+                error = "Enter both a name and a valid budget amount, or leave both blank to skip."
+                return
+            }
+            if (!onAddBudget(trimmedPerson, amount)) {
+                error = "Could not save this budget. Please try again."
+                return
+            }
+        }
+        person = ""
+        amountText = ""
+        error = null
+        step = 2
+    }
+
+    Dialog(
+        onDismissRequest = onFinish,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Column(
+            Modifier.fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("PawBudget", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onFinish) { Text("Skip") }
+            }
+            Text(
+                "Step ${step + 1} of 3",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 18.dp),
+            )
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { (step + 1) / 3f },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(top = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                when (step) {
+                    0 -> {
+                        Text(
+                            "Welcome to PawBudget. Add your accounts.",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Accounts tell PawBudget where you spend from or who contributes money. Add payment methods such as Cash or Credit Card, or people such as Mama or Kuya. You can add, rename, or remove accounts later in Settings & lists.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("Examples: Cash, Credit Card, Mama, Kuya", style = MaterialTheme.typography.bodyMedium)
+                        if (accounts.isNotEmpty()) {
+                            Text(
+                                "Already available: ${accounts.joinToString()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = accountName,
+                            onValueChange = { accountName = it.take(60); error = null },
+                            label = { Text("Account name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val name = accountName.trim()
+                                when {
+                                    name.isEmpty() -> error = "Enter an account name first."
+                                    accounts.any { it.equals(name, ignoreCase = true) } -> error = "That account is already on your list."
+                                    onAddAccount(name) -> { accountName = ""; error = null }
+                                    else -> error = "Could not save this account. Please try again."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Add account") }
+                    }
+                    1 -> {
+                        Text("Add budgets", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "A budget is the amount you plan to spend during this billing month. Add one for your income or for each person contributing; you can change budgets later on the Budgets page.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("Examples: Income · ₱15,000 or Kuya · ₱5,000", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "This will be your budget for this month (${displayDate(defaultPeriod)}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (budgets.isNotEmpty()) {
+                            Text(
+                                "Already set: ${budgets.joinToString { "${it.person} · ${money(it.amount)}" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = person,
+                            onValueChange = { person = it.take(60); error = null },
+                            label = { Text("Budget name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { amountText = it; error = null },
+                            label = { Text("Budget amount (PHP)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val name = person.trim()
+                                val amount = amountText.toDoubleOrNull()
+                                if (name.isEmpty() || amount == null || !amount.isFinite() || amount <= 0) {
+                                    error = "Enter a name and a budget amount greater than zero."
+                                } else if (onAddBudget(name, amount)) {
+                                    person = ""
+                                    amountText = ""
+                                    error = null
+                                } else {
+                                    error = "Could not save this budget. Please try again."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Add another budget") }
+                    }
+                    else -> {
+                        Text("Set your billing cycle", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Your billing cycle sets when each budget month begins and ends. For example, a cycle starting on the 26th runs from the 26th of one month through the 25th of the next. You can change this later in Settings & lists.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        var expanded by remember { mutableStateOf(false) }
+                        Box {
+                            OutlinedButton(
+                                onClick = { expanded = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Starts on the ${ordinal(cycleStartDay)} of each month")
+                            }
+                            DropdownMenu(
+                                expanded = expanded,
+                                onDismissRequest = { expanded = false },
+                                modifier = Modifier.heightIn(max = 360.dp),
+                            ) {
+                                (1..31).forEach { day ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (day == 31) "31st (last day in short months)" else "${ordinal(day)} of each month")
+                                        },
+                                        onClick = {
+                                            if (onCycleStartDayChange(day)) {
+                                                expanded = false
+                                                error = null
+                                            } else {
+                                                error = "Could not save the billing cycle. Please try again."
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (step > 0) {
+                    TextButton(onClick = { step -= 1; error = null }) { Text("Back") }
+                } else {
+                    Spacer(Modifier.width(64.dp))
+                }
+                if (step < 2) {
+                    Button(onClick = {
+                        if (step == 0) saveAccountAndContinue() else saveBudgetAndContinue()
+                    }) {
+                        Text(if (step == 0) "Next: Add budgets" else "Next: Billing cycle")
+                    }
+                } else {
+                    Button(onClick = onFinish) { Text("Finish setup") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun OverviewPage(
     data: TrackerData,
     transactions: List<Transaction>,
@@ -980,11 +1377,11 @@ private fun OverviewPage(
 ) {
     val colors = MaterialTheme.colorScheme
     val chartColors = listOf(
-        colors.primary,
-        colors.secondary,
-        colors.tertiary,
-        Color(0xFFB88C3A),
-        Color(0xFF6B9A8B),
+        Color(0xFFD0D4D8),
+        Color(0xFFC1C6CB),
+        Color(0xFFB2B8BE),
+        Color(0xFFA3ABB2),
+        Color(0xFF949DA5),
     )
     val totalUsedAmount = totalUsed(transactions, data.excludedAccounts.toSet())
     val paid = transactions.filter { it.paymentType == "paid" }.sumOf { it.amount }
@@ -1000,7 +1397,7 @@ private fun OverviewPage(
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 180.dp),
     ) {
         item {
             Column(Modifier.padding(bottom = 4.dp)) {
@@ -1025,8 +1422,8 @@ private fun OverviewPage(
                         "Total used",
                         money(totalUsedAmount),
                         "Paid and credit spending",
-                        colors.secondary,
-                        colors.onSecondary,
+                        GlassLightBlueLighter,
+                        GlassLightBlueDarker,
                         Modifier.weight(1f),
                         onEdit = onEditExcludedAccounts,
                         editDescription = "Edit excluded accounts",
@@ -1037,8 +1434,8 @@ private fun OverviewPage(
                         "Paid directly",
                         money(paid),
                         "Debit, cash, and paid purchases",
-                        colors.surface,
-                        colors.onSurface,
+                        GlassLightBlueLighter,
+                        GlassLightBlueDarker,
                         Modifier.weight(1f),
                         onClick = onPaidTotals,
                     )
@@ -1046,7 +1443,7 @@ private fun OverviewPage(
                         "Credit used",
                         money(credit),
                         "Charged to your credit accounts",
-                        colors.tertiary,
+                        colors.primary,
                         colors.onTertiary,
                         Modifier.weight(1f),
                         onClick = onCreditTotals,
@@ -1096,7 +1493,7 @@ private fun OverviewPage(
                         val barFraction = if (monthly.maxOrNull() == 0.0) 0.03f else (amount / monthly.maxOrNull()!!).toFloat().coerceAtLeast(0.03f)
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
                             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
-                                Box(Modifier.fillMaxWidth(0.66f).fillMaxHeight(barFraction).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(if (index % 2 == 0) colors.primary else colors.secondary))
+                                Box(Modifier.fillMaxWidth(0.66f).fillMaxHeight(barFraction).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(if (index % 2 == 0) Color(0xFFD2D6DA) else Color(0xFFB7BEC5)))
                             }
                             Text(
                                 YearMonth.of(year, index + 1).month.name.take(3),
@@ -1204,8 +1601,11 @@ private fun BillingCycleExportDialog(
     startMonth: YearMonth,
     endMonth: YearMonth,
     cycleStartDay: Int,
+    accounts: List<String>,
+    excludedAccounts: Set<String>,
     onStartMonthChange: (YearMonth) -> Unit,
     onEndMonthChange: (YearMonth) -> Unit,
+    onExcludedAccountsChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     onExport: (YearMonth, YearMonth) -> Unit,
 ) {
@@ -1213,7 +1613,10 @@ private fun BillingCycleExportDialog(
         onDismissRequest = onDismiss,
         title = { Text("Export billing cycles") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 Text(
                     "Choose the first and last billing cycles to include. Each cycle will start on the billing day set in Settings.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1237,6 +1640,47 @@ private fun BillingCycleExportDialog(
                     onPrevious = { onEndMonthChange(endMonth.minusMonths(1)) },
                     onNext = { onEndMonthChange(endMonth.plusMonths(1)) },
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Exclude accounts", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Starts with the accounts excluded in Overview and Budgets. Changes here apply only to this PDF.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (accounts.isEmpty()) {
+                        Text(
+                            "No accounts to exclude.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        accounts.forEach { account ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) {
+                                    onExcludedAccountsChange(
+                                        if (account in excludedAccounts) excludedAccounts - account
+                                        else excludedAccounts + account,
+                                    )
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = account in excludedAccounts,
+                                    onCheckedChange = { checked ->
+                                        onExcludedAccountsChange(
+                                            if (checked) excludedAccounts + account
+                                            else excludedAccounts - account,
+                                        )
+                                    },
+                                )
+                                Text(account)
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1296,7 +1740,8 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                 request.data.transactions,
                 month,
                 request.data.cycleStartDay,
-            ).sortedWith(compareBy<Transaction> { it.date }.thenBy { it.createdAt })
+            ).filterNot { it.account in request.excludedAccounts }
+                .sortedWith(compareBy<Transaction> { it.date }.thenBy { it.createdAt })
             var transactionIndex = 0
             var continuation = false
             do {
@@ -1304,10 +1749,9 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                 val pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNumber).create()
                 val page = document.startPage(pageInfo)
                 val canvas = page.canvas
-                val ink = AndroidColor.rgb(31, 41, 58)
-                val muted = AndroidColor.rgb(91, 105, 127)
-                val line = AndroidColor.rgb(222, 228, 237)
-                val accent = AndroidColor.rgb(66, 105, 200)
+                val ink = AndroidColor.rgb(79, 89, 98)
+                val muted = AndroidColor.rgb(115, 124, 132)
+                val line = AndroidColor.rgb(217, 221, 225)
                 val regular = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = ink
                     textSize = 10f
@@ -1318,7 +1762,7 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                     textSize = 8.5f
                 }
                 val heading = Paint(regular).apply {
-                    textSize = 19f
+                    textSize = 15f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 }
                 val subheading = Paint(regular).apply {
@@ -1329,34 +1773,37 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                     textAlign = Paint.Align.RIGHT
                 }
 
-                canvas.drawText("PawBudget", 40f, 42f, heading)
+                canvas.drawText("PawBudget", 40f, 34f, heading)
                 val cycleLabel = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", PhilippinesLocale))
                 canvas.drawText(
                     if (continuation) "$cycleLabel · continued" else cycleLabel,
                     40f,
-                    63f,
+                    51f,
                     subheading,
                 )
                 canvas.drawText(
                     "${cycleStartDate(month, request.data.cycleStartDay).format(DateFormat)} – " +
                         periodEnd(month, request.data.cycleStartDay).format(DateFormat),
                     40f,
-                    79f,
+                    65f,
                     small,
                 )
-                canvas.drawLine(40f, 92f, 555f, 92f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                canvas.drawLine(40f, 77f, 555f, 77f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = line
                     strokeWidth = 1f
                 })
 
-                var y = 112f
+                var y = 94f
                 if (!continuation) {
                     val credit = transactions.filter { it.paymentType == "credit" }
+                    val periodStart = periodStartLabel(month, request.data.cycleStartDay)
                     val metrics = listOf(
-                        "Total spending" to transactions.sumOf { it.amount },
+                        "Total Budget" to request.data.budgets
+                            .filter { it.periodStart == periodStart }
+                            .sumOf { it.amount },
+                        "Total Spending" to transactions.sumOf { it.amount },
                         "Paid directly" to transactions.filter { it.paymentType != "credit" }.sumOf { it.amount },
-                        "Credit paid" to credit.filter { it.isPaid }.sumOf { it.amount },
-                        "Credit pending" to credit.filterNot { it.isPaid }.sumOf { it.amount },
+                        "Paid by Credit" to credit.sumOf { it.amount },
                     )
                     canvas.drawText("Summary", 40f, y, subheading)
                     y += 12f
@@ -1365,15 +1812,15 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                         val column = index % 2
                         val row = index / 2
                         val left = 40f + column * 265f
-                        val top = y + row * 42f
+                        val top = y + row * 34f
                         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = AndroidColor.rgb(243, 246, 251)
+                            color = AndroidColor.rgb(241, 242, 243)
                         }
-                        canvas.drawRoundRect(left, top, left + cellWidth, top + 36f, 6f, 6f, fill)
-                        canvas.drawText(label, left + 10f, top + 14f, small)
-                        canvas.drawText(money(amount), left + 10f, top + 29f, subheading)
+                        canvas.drawRoundRect(left, top, left + cellWidth, top + 30f, 6f, 6f, fill)
+                        canvas.drawText(label, left + 10f, top + 12f, small)
+                        canvas.drawText(money(amount), left + 10f, top + 25f, subheading)
                     }
-                    y += 88f
+                    y += 72f
                 } else {
                     y += 8f
                 }
@@ -1393,24 +1840,19 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                 if (transactions.isEmpty() && !continuation) {
                     canvas.drawText("No transactions in this billing cycle.", 40f, y + 18f, small)
                 } else {
-                    while (transactionIndex < transactions.size && y + 43f <= 790f) {
+                    while (transactionIndex < transactions.size && y + 28f <= 790f) {
                         val transaction = transactions[transactionIndex]
-                        canvas.drawText(displayDate(transaction.date), 40f, y + 14f, small)
-                        canvas.drawText(
-                            fitPdfText(transaction.description, regular, 315f),
-                            125f,
-                            y + 14f,
-                            regular,
-                        )
-                        canvas.drawText(money(transaction.amount), 555f, y + 14f, amountPaint.apply { color = ink })
+                        canvas.drawText(displayDate(transaction.date), 40f, y + 11f, small)
+                        canvas.drawText(fitPdfText(transaction.description, regular, 300f), 125f, y + 11f, regular)
+                        canvas.drawText(money(transaction.amount), 555f, y + 11f, amountPaint.apply { color = ink })
                         val paymentStatus = if (transaction.paymentType == "credit") {
                             if (transaction.isPaid) "Credit · Paid" else "Credit · Pending"
                         } else {
                             "Paid directly"
                         }
                         val details = "${transaction.category} · ${transaction.account} · $paymentStatus"
-                        canvas.drawText(fitPdfText(details, small, 410f), 125f, y + 29f, small)
-                        y += 38f
+                        canvas.drawText(fitPdfText(details, small, 410f), 125f, y + 23f, small)
+                        y += 27f
                         canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = line
                             strokeWidth = 0.5f
@@ -1555,12 +1997,12 @@ private fun TransactionsPage(
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 180.dp),
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 SectionTitle(
@@ -1569,6 +2011,7 @@ private fun TransactionsPage(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 FilterChip(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     selected = paymentTypeFilter == "paid",
                     onClick = { onPaymentTypeFilter(if (paymentTypeFilter == "paid") null else "paid") },
                     label = { Text("Cash") },
@@ -1576,10 +2019,11 @@ private fun TransactionsPage(
                         containerColor = Color.Transparent,
                         labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         selectedContainerColor = Color.White,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = GlassLightBlueDarker,
                     ),
                 )
                 FilterChip(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     selected = paymentTypeFilter == "credit",
                     onClick = { onPaymentTypeFilter(if (paymentTypeFilter == "credit") null else "credit") },
                     label = { Text("Credit") },
@@ -1587,7 +2031,7 @@ private fun TransactionsPage(
                         containerColor = Color.Transparent,
                         labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         selectedContainerColor = Color.White,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = GlassLightBlueDarker,
                     ),
                 )
             }
@@ -1648,8 +2092,8 @@ private fun PendingPage(
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 SectionTitle(
@@ -1659,6 +2103,7 @@ private fun PendingPage(
                 )
                 Text(
                     "${unpaid.size} unpaid · ${money(unpaid.sumOf { it.amount })}",
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -1724,13 +2169,17 @@ private fun BudgetsPage(
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 180.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
                 SectionTitle("Budgets", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 Text(
                     "${budgets.size} · ${money(budgets.sumOf { it.amount })}",
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -1765,12 +2214,12 @@ private fun TodoPage(
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 180.dp),
     ) {
         item {
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 SectionTitle(
@@ -1780,6 +2229,7 @@ private fun TodoPage(
                 )
                 Text(
                     "${todos.count { !it.completed }} remaining · ${todos.count { it.completed }} completed",
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -1814,6 +2264,8 @@ private fun TodoPage(
 private fun SettingsPage(
     data: TrackerData,
     status: String,
+    themeMode: AppThemeMode,
+    onThemeModeChange: (AppThemeMode) -> Unit,
     onCycleDay: (Int) -> Unit,
     onAddCategory: (String) -> Unit,
     onRemoveCategory: (String) -> Unit,
@@ -1823,6 +2275,7 @@ private fun SettingsPage(
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
     onImport: () -> Unit,
+    onDeleteEverything: () -> Unit,
     currentVersion: String,
     updateMessage: String,
     availableUpdate: NativeUpdate?,
@@ -1835,6 +2288,8 @@ private fun SettingsPage(
 ) {
     var categoryText by remember { mutableStateOf("") }
     var accountText by remember { mutableStateOf("") }
+    var showDeleteEverythingDialog by remember { mutableStateOf(false) }
+    var deleteConfirmation by remember { mutableStateOf("") }
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1889,6 +2344,29 @@ private fun SettingsPage(
             }
         }
         item {
+            CardBlock {
+                SectionTitle("Theme")
+                Text(
+                    "Choose Light, Dark, or follow your device setting.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SingleChoiceSegmentedButtonRow(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    AppThemeMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, AppThemeMode.entries.size),
+                        ) {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            }
+        }
+        item {
                 CardBlock {
                     SectionTitle("Billing cycle")
                     Text("Choose the day each monthly billing period starts. Short months use their last day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1910,7 +2388,20 @@ private fun SettingsPage(
         }
         item {
                 CardBlock {
-                    SectionTitle("Backup and restore")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionTitle("Backup and restore", modifier = Modifier.weight(1f))
+                        Text(
+                            "All changes saved.",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                        )
+                    }
                     Text("Export a .pawbudget backup or share it through a messaging app. Imports support PawBudget backups and older JSON files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) { Text("Export") }
@@ -1923,7 +2414,6 @@ private fun SettingsPage(
                     ) {
                         Text("Export PDF")
                     }
-                    Text(status, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                 }
         }
         item {
@@ -1937,11 +2427,72 @@ private fun SettingsPage(
                 }
         }
         item {
+            CardBlock {
+                SectionTitle("Delete Everything")
+                Text(
+                    "Delete transactions, budgets, tasks, accounts, exclusions, and custom categories, then restart onboarding. Built-in categories will be restored.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { showDeleteEverythingDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color(0xFFB3261E),
+                    ),
+                ) {
+                    Text("Delete Everything")
+                }
+            }
+        }
+        item {
                 Column(Modifier.padding(horizontal = 4.dp)) {
                 Text("PawBudget saves your data only on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 Text("Keep a backup before uninstalling.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }
+    }
+    if (showDeleteEverythingDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showDeleteEverythingDialog = false
+                deleteConfirmation = ""
+            },
+            title = { Text("Delete all PawBudget data?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("This cannot be undone. Type DELETE EVERYTHING exactly to enable the OKAY button. Your theme preference will be kept.")
+                    OutlinedTextField(
+                        value = deleteConfirmation,
+                        onValueChange = { deleteConfirmation = it.take("DELETE EVERYTHING".length) },
+                        label = { Text("Confirmation phrase") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                val canDelete = deleteConfirmation == "DELETE EVERYTHING"
+                TextButton(
+                    enabled = canDelete,
+                    onClick = {
+                        onDeleteEverything()
+                        showDeleteEverythingDialog = false
+                        deleteConfirmation = ""
+                    },
+                ) {
+                    Text("OKAY", color = if (canDelete) Color(0xFFB3261E) else Color(0xFF8A8A8A))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteEverythingDialog = false
+                        deleteConfirmation = ""
+                    },
+                ) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -2234,6 +2785,7 @@ private fun SectionTitle(
 @Composable
 private fun SelectionActionBar(
     modifier: Modifier = Modifier,
+    isDarkTheme: Boolean,
     selectedCount: Int,
     totalAmount: Double,
     secondaryInfo: String?,
@@ -2245,7 +2797,6 @@ private fun SelectionActionBar(
     onUndoMove: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val isDarkTheme = isSystemInDarkTheme()
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),

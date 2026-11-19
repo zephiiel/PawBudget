@@ -20,12 +20,16 @@ The APK is written to `app\build\outputs\apk\debug\app-debug.apk`.
 - Add, edit, and delete transactions from transaction cards and their edit dialog; filter transactions by tapping a category or account chart.
 - Pending and paid credit payment lists, bulk paid-status changes, and moving selected unpaid payments to the next statement period without changing the actual spending period, transaction date, budgets, or spending graphs.
 - Cash/Credit transaction filters, compact floating bulk-selection controls on Pending and To-do, and horizontal page transitions.
+- Optional full-screen first-run onboarding for accounts, budgets, and billing-cycle setup, with skip options and a reminder that these settings can be edited later.
+- Settings can clear saved transactions, budgets, tasks, accounts, exclusions, and custom categories, then restart onboarding after the user types `DELETE EVERYTHING`.
 - Budget cards open their editor, where budgets can also be deleted.
 - Billing-period budgets and to-do items with optional task amounts, compact selectable cards, multi-select totals, projected remaining-budget totals, and bulk completion.
 - Configurable billing-cycle start day (1st–31st, with short months ending on their last day).
+- Persisted Light, Dark, or System theme selection in Settings.
+- Billing-cycle PDF export with date-range selection, configurable account exclusions, budget and payment summaries, and compact transaction details.
 - On-device automatic persistence, `.pawbudget` backup export and sharing, and import support for both PawBudget backups and existing JSON backups.
 - Latest GitHub Release checks, APK download progress, archive validation, and Android's package installer for NativePaw updates.
-- Adaptive light/dark styling with layered translucent surfaces, soft highlights, rounded navigation, and a glass-inspired visual treatment.
+- Adaptive light/dark styling with a white, gray, and Siamese-eye blue light palette; Cash/Credit filters remain transparent until selected.
 
 NativePaw uses the existing Android application ID `com.zephiiel.ledger` so a correctly signed version can replace the Capacitor app. NativePaw supports the existing `ledger-monthly-tracker` version 1 JSON backup format to transfer data from the web or Capacitor app; import a backup after installing because the native app cannot directly read data kept in the old WebView.
 
