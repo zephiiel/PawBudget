@@ -2,7 +2,12 @@ package com.zephiiel.pawbudget.nativeapp
 
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.GradientDrawable
+import android.content.res.Configuration
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -11,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -24,8 +30,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -36,6 +42,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,11 +71,10 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -78,6 +85,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -93,9 +101,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -103,6 +113,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.YearMonth
@@ -115,13 +126,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
-private val Ink = Color(0xFF4B352D)
-private val Forest = Color(0xFF4D5C51)
-private val Sage = Color(0xFFACB89F)
-private val Paper = Color(0xFFF7F5ED)
-private val Soft = Color(0xFFEDF0E6)
-private val Gold = Color(0xFFE9A934)
-private val ChartColors = listOf(Ink, Forest, Sage, Gold, Color(0xFFD9C8A8))
+private val GlassLightBackground = Color(0xFFF2F5FB)
+private val GlassLightSurface = Color(0xFFE9EFF8)
+private val GlassLightPrimary = Color(0xFF4269C8)
+private val GlassLightSecondary = Color(0xFF687EA9)
+private val GlassLightTertiary = Color(0xFF7967A8)
+private val GlassLightOnSurface = Color(0xFF182238)
+private val GlassLightOutline = Color(0xFFB8C5DB)
+private val GlassDarkBackground = Color(0xFF0C1220)
+private val GlassDarkSurface = Color(0xFF182337)
+private val GlassDarkPrimary = Color(0xFFAEC2FF)
+private val GlassDarkSecondary = Color(0xFFB0C3E8)
+private val GlassDarkTertiary = Color(0xFFD0BDF7)
+private val GlassDarkOnSurface = Color(0xFFEAF0FC)
+private val GlassDarkOutline = Color(0xFF4A5A75)
 private val PhilippinesLocale = Builder().setLanguage("en").setRegion("PH").build()
 private val Currency = NumberFormat.getCurrencyInstance(PhilippinesLocale)
 private val DateFormat = DateTimeFormatter.ofPattern("d MMM yyyy", PhilippinesLocale)
@@ -142,6 +160,12 @@ private data class BillingMoveUndo(
     val targetPeriod: String,
 )
 
+private data class PdfExportRequest(
+    val data: TrackerData,
+    val startMonth: YearMonth,
+    val endMonth: YearMonth,
+)
+
 private fun backupContents(data: TrackerData): String = JSONObject()
     .put("format", "ledger-monthly-tracker")
     .put("version", 1)
@@ -153,24 +177,69 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isDarkTheme = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            isAppearanceLightStatusBars = !isDarkTheme
+            isAppearanceLightNavigationBars = !isDarkTheme
         }
         window.statusBarColor = AndroidColor.TRANSPARENT
-        window.navigationBarColor = AndroidColor.WHITE
+        window.navigationBarColor = if (isDarkTheme) 0xFF0C1220.toInt() else 0xFFF2F5FB.toInt()
+        val windowBackground = if (isDarkTheme) {
+            intArrayOf(0xFF0C1220.toInt(), 0xFF182337.toInt(), 0xFF0C1220.toInt())
+        } else {
+            intArrayOf(0xFFF2F5FB.toInt(), 0xFFE9EFF8.toInt(), 0xFFF2F5FB.toInt())
+        }
+        window.decorView.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            windowBackground,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.navigationBarDividerColor = AndroidColor.TRANSPARENT
+        }
         val store = TrackerStore(this)
         setContent {
             MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Forest,
-                    onPrimary = Color.White,
-                    secondary = Sage,
-                    background = Paper,
-                    surface = Color(0xFFFFFEFA),
-                    onSurface = Ink,
-                    onBackground = Ink,
-                    outline = Color(0xFFE6DFD2),
+                colorScheme = if (isSystemInDarkTheme()) {
+                    darkColorScheme(
+                        primary = GlassDarkPrimary,
+                        onPrimary = Color(0xFF14264D),
+                        secondary = GlassDarkSecondary,
+                        onSecondary = Color(0xFF1E2B42),
+                        tertiary = GlassDarkTertiary,
+                        onTertiary = Color(0xFF30234D),
+                        background = GlassDarkBackground,
+                        onBackground = GlassDarkOnSurface,
+                        surface = GlassDarkSurface,
+                        onSurface = GlassDarkOnSurface,
+                        surfaceVariant = Color(0xFF26334A),
+                        onSurfaceVariant = Color(0xFFC0CBE0),
+                        outline = GlassDarkOutline,
+                        error = Color(0xFFFFB4AB),
+                    )
+                } else {
+                    lightColorScheme(
+                        primary = GlassLightPrimary,
+                        onPrimary = Color.White,
+                        secondary = GlassLightSecondary,
+                        onSecondary = Color.White,
+                        tertiary = GlassLightTertiary,
+                        onTertiary = Color.White,
+                        background = GlassLightBackground,
+                        onBackground = GlassLightOnSurface,
+                        surface = Color(0xF7FFFFFF),
+                        onSurface = GlassLightOnSurface,
+                        surfaceVariant = GlassLightSurface,
+                        onSurfaceVariant = Color(0xFF52617A),
+                        outline = GlassLightOutline,
+                        error = Color(0xFFB3261E),
+                    )
+                },
+                shapes = Shapes(
+                    small = RoundedCornerShape(16.dp),
+                    medium = RoundedCornerShape(24.dp),
+                    large = RoundedCornerShape(30.dp),
                 ),
             ) {
                 PawBudgetApp(store)
@@ -183,6 +252,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PawBudgetApp(store: TrackerStore) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val isDarkTheme = isSystemInDarkTheme()
     val loadResult = remember { runCatching { store.load() } }
     if (loadResult.isFailure) {
         ErrorScreen(loadResult.exceptionOrNull()?.message ?: "Could not load PawBudget data.")
@@ -208,6 +279,10 @@ private fun PawBudgetApp(store: TrackerStore) {
     var selectedTodoIds by remember { mutableStateOf(setOf<String>()) }
     var pendingBillingMoveUndo by remember { mutableStateOf<BillingMoveUndo?>(null) }
     var confirmation by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var showPdfExportDialog by remember { mutableStateOf(false) }
+    var pdfExportStartMonth by remember { mutableStateOf(selectedMonth) }
+    var pdfExportEndMonth by remember { mutableStateOf(selectedMonth) }
+    var pendingPdfExport by remember { mutableStateOf<PdfExportRequest?>(null) }
     var availableUpdate by remember { mutableStateOf<NativeUpdate?>(null) }
     var updateMessage by remember { mutableStateOf("(Up-to-date)") }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -268,6 +343,27 @@ private fun PawBudgetApp(store: TrackerStore) {
                 .onFailure { status = "Could not export backup: ${it.message}" }
         }
     }
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri: Uri? ->
+        val request = pendingPdfExport
+        pendingPdfExport = null
+        if (uri == null) {
+            status = "PDF export cancelled."
+        } else if (request == null) {
+            status = "Could not export PDF: the selected billing cycles were unavailable."
+        } else {
+            runCatching {
+                val pdf = createBillingCyclesPdf(request)
+                context.contentResolver.openOutputStream(uri)?.use { output -> output.write(pdf) }
+                    ?: error("Android could not open the selected file.")
+            }.onSuccess {
+                status = "Billing cycle PDF saved."
+            }.onFailure { error ->
+                status = "Could not export PDF: ${error.message}"
+            }
+        }
+    }
     fun shareBackup() {
         runCatching {
             val backupDirectory = File(context.cacheDir, "backups")
@@ -325,11 +421,28 @@ private fun PawBudgetApp(store: TrackerStore) {
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.navigationBars,
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                listOf(
+                    colors.background,
+                    colors.surfaceVariant,
+                    colors.background,
+                ),
+            ),
+        ),
+        contentWindowInsets = WindowInsets(left = 0.dp, top = 0.dp, right = 0.dp, bottom = 0.dp),
         topBar = {
-            Column(Modifier.fillMaxWidth().background(Paper).statusBarsPadding()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp),
+                color = colors.background,
+                contentColor = colors.onSurface,
+                shadowElevation = 2.dp,
+                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.24f)),
+            ) {
+            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (page == Page.Settings || (page == Page.Transactions && filter != null)) {
@@ -361,7 +474,7 @@ private fun PawBudgetApp(store: TrackerStore) {
                                         selectedPendingIds = emptySet()
                                         selectedTodoIds = emptySet()
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous billing period")
                                 }
@@ -377,37 +490,22 @@ private fun PawBudgetApp(store: TrackerStore) {
                                         selectedPendingIds = emptySet()
                                         selectedTodoIds = emptySet()
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next billing period")
                                 }
                             }
                             Text(
                                 "${cycleStartDate(selectedMonth, data.cycleStartDay).format(DateFormat)} – ${periodEnd(selectedMonth, data.cycleStartDay).format(DateFormat)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.Gray,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = colors.onSurfaceVariant,
                                 maxLines = 1,
+                                modifier = Modifier.offset(y = (-3).dp),
                             )
                         }
                     }
                 }
             }
-        },
-        bottomBar = {
-            if (page != Page.Settings) {
-                NavigationBar(containerColor = Color(0xFFFFFEFA)) {
-                    listOf(Page.Overview, Page.Transactions, Page.Pending, Page.Budgets, Page.Todo).forEach { item ->
-                        NavigationBarItem(
-                            selected = page == item,
-                            onClick = {
-                                page = item
-                                if (item != Page.Transactions) filter = null
-                            },
-                            icon = { Text(item.symbol, fontWeight = FontWeight.Bold) },
-                            label = { Text(item.label, maxLines = 1) },
-                        )
-                    }
-                }
             }
         },
         floatingActionButton = {
@@ -417,25 +515,29 @@ private fun PawBudgetApp(store: TrackerStore) {
                         editedTransaction = null
                         transactionDialog = true
                     },
-                    containerColor = Forest,
-                    contentColor = Color.White,
+                    modifier = Modifier.padding(bottom = 92.dp),
+                    containerColor = colors.primary.copy(alpha = 0.85f),
+                    contentColor = colors.onPrimary,
                 ) { CompactAddFabContent("Transaction") }
                 Page.Budgets -> ExtendedFloatingActionButton(
                     onClick = { editedBudget = null; budgetDialog = true },
-                    containerColor = Forest,
-                    contentColor = Color.White,
+                    modifier = Modifier.padding(bottom = 92.dp),
+                    containerColor = colors.primary.copy(alpha = 0.85f),
+                    contentColor = colors.onPrimary,
                 ) { CompactAddFabContent("Budget") }
                 Page.Todo -> if (selectedTodoIds.isEmpty()) {
                     ExtendedFloatingActionButton(
                         onClick = { editedTodo = null; todoDialog = true },
-                        containerColor = Forest,
-                        contentColor = Color.White,
+                        modifier = Modifier.padding(bottom = 92.dp),
+                        containerColor = colors.primary.copy(alpha = 0.85f),
+                        contentColor = colors.onPrimary,
                     ) { CompactAddFabContent("Task") }
                 }
                 Page.Pending, Page.Settings -> Unit
             }
         },
-        containerColor = Paper,
+        containerColor = Color.Transparent,
+        contentColor = colors.onBackground,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             AnimatedContent(
@@ -526,6 +628,11 @@ private fun PawBudgetApp(store: TrackerStore) {
                 onExport = {
                     exportLauncher.launch("pawbudget-backup-${LocalDate.now()}.pawbudget")
                 },
+                onExportPdf = {
+                    pdfExportStartMonth = selectedMonth
+                    pdfExportEndMonth = selectedMonth
+                    showPdfExportDialog = true
+                },
                 onShare = ::shareBackup,
                 onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "application/octet-stream", "*/*")) },
                 currentVersion = BuildConfig.VERSION_NAME,
@@ -571,7 +678,7 @@ private fun PawBudgetApp(store: TrackerStore) {
             if (page == Page.Pending && selectedPendingTransactions.isNotEmpty()) {
                 val selectionIsPaid = selectedPendingTransactions.first().isPaid
                 SelectionActionBar(
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
                     selectedCount = selectedPendingTransactions.size,
                     totalAmount = selectedPendingTransactions.sumOf { it.amount },
                     secondaryInfo = null,
@@ -606,7 +713,7 @@ private fun PawBudgetApp(store: TrackerStore) {
             }
             if (page == Page.Pending && selectedPendingTransactions.isEmpty() && pendingBillingMoveUndo != null) {
                 UndoMoveButton(
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
                     onClick = { pendingBillingMoveUndo?.let(::undoBillingMove) },
                 )
             }
@@ -617,7 +724,7 @@ private fun PawBudgetApp(store: TrackerStore) {
                     data.excludedAccounts.toSet(),
                 )
                 SelectionActionBar(
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
                     selectedCount = selectedTodos.size,
                     totalAmount = selectedTodos.sumOf { it.amount ?: 0.0 },
                     secondaryInfo = "Budget after tasks · ${money(budgetAfterSelectedTodos(remainingBudget, selectedTodos))}",
@@ -634,7 +741,60 @@ private fun PawBudgetApp(store: TrackerStore) {
                     onClearSelection = { selectedTodoIds = emptySet() },
                 )
             }
+            if (page != Page.Settings) {
+                val navigationShape = RoundedCornerShape(50)
+                Box(
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 24.dp)
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .background(colors.surface.copy(alpha = 0.85f), navigationShape)
+                        .border(
+                            BorderStroke(1.dp, colors.outline.copy(alpha = 0.24f)),
+                            navigationShape,
+                        ),
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(Page.Overview, Page.Transactions, Page.Pending, Page.Budgets, Page.Todo).forEach { item ->
+                            FloatingNavigationItem(
+                                item = item,
+                                selected = page == item,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    page = item
+                                    if (item != Page.Transactions) filter = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showPdfExportDialog) {
+        BillingCycleExportDialog(
+            startMonth = pdfExportStartMonth,
+            endMonth = pdfExportEndMonth,
+            cycleStartDay = data.cycleStartDay,
+            onStartMonthChange = { pdfExportStartMonth = it },
+            onEndMonthChange = { pdfExportEndMonth = it },
+            onDismiss = { showPdfExportDialog = false },
+            onExport = { startMonth, endMonth ->
+                pendingPdfExport = PdfExportRequest(data, startMonth, endMonth)
+                showPdfExportDialog = false
+                val fileName = if (startMonth == endMonth) {
+                    "pawbudget-${startMonth}.pdf"
+                } else {
+                    "pawbudget-${startMonth}-to-${endMonth}.pdf"
+                }
+                pdfExportLauncher.launch(fileName)
+            },
+        )
     }
 
     confirmation?.let { (message, confirmAction) ->
@@ -818,6 +978,14 @@ private fun OverviewPage(
     onAccount: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val chartColors = listOf(
+        colors.primary,
+        colors.secondary,
+        colors.tertiary,
+        Color(0xFFB88C3A),
+        Color(0xFF6B9A8B),
+    )
     val totalUsedAmount = totalUsed(transactions, data.excludedAccounts.toSet())
     val paid = transactions.filter { it.paymentType == "paid" }.sumOf { it.amount }
     val credit = transactions.filter { it.paymentType == "credit" }.sumOf { it.amount }
@@ -836,9 +1004,9 @@ private fun OverviewPage(
     ) {
         item {
             Column(Modifier.padding(bottom = 4.dp)) {
-                Text("YOUR MONEY, IN FOCUS", style = MaterialTheme.typography.labelSmall, color = Forest, fontWeight = FontWeight.Bold)
+                Text("YOUR MONEY, IN FOCUS", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
                 Text("Monthly overview", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text("A clear picture of where your money went this billing period.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                Text("A clear picture of where your money went this billing period.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
         item {
@@ -848,7 +1016,8 @@ private fun OverviewPage(
                         "Budget remaining",
                         money(remaining),
                         "${money(budgetTotal)} total budget",
-                        Forest,
+                        colors.primary,
+                        colors.onPrimary,
                         Modifier.weight(1f),
                         onEdit = onEditExcludedAccounts,
                     )
@@ -856,7 +1025,8 @@ private fun OverviewPage(
                         "Total used",
                         money(totalUsedAmount),
                         "Paid and credit spending",
-                        Ink,
+                        colors.secondary,
+                        colors.onSecondary,
                         Modifier.weight(1f),
                         onEdit = onEditExcludedAccounts,
                         editDescription = "Edit excluded accounts",
@@ -867,7 +1037,8 @@ private fun OverviewPage(
                         "Paid directly",
                         money(paid),
                         "Debit, cash, and paid purchases",
-                        Color(0xFFFFFEFA),
+                        colors.surface,
+                        colors.onSurface,
                         Modifier.weight(1f),
                         onClick = onPaidTotals,
                     )
@@ -875,7 +1046,8 @@ private fun OverviewPage(
                         "Credit used",
                         money(credit),
                         "Charged to your credit accounts",
-                        Sage,
+                        colors.tertiary,
+                        colors.onTertiary,
                         Modifier.weight(1f),
                         onClick = onCreditTotals,
                     )
@@ -883,28 +1055,31 @@ private fun OverviewPage(
             }
         }
         item {
-            SectionTitle("Spending by category")
-            if (categoryTotals.isEmpty()) EmptyMessage("No spending for this billing period yet.")
-            else {
-                CardBlock {
+            CardBlock {
+                SectionTitle("Spending by category")
+                if (categoryTotals.isEmpty()) {
+                    Text("No spending for this billing period yet.", color = colors.onSurfaceVariant)
+                } else {
                     categoryTotals.forEachIndexed { index, (name, amount) ->
-                        ChartBar(name, amount, categoryTotals.maxOf { it.second }, ChartColors[index % ChartColors.size], onClick = { onCategory(name) })
+                        ChartBar(name, amount, categoryTotals.maxOf { it.second }, chartColors[index % chartColors.size], onClick = { onCategory(name) })
                     }
                 }
             }
         }
         item {
-            SectionTitle("Spending by account")
-            if (accountTotals.isEmpty()) EmptyMessage("No account activity for this billing period yet.")
-            else CardBlock {
-                accountTotals.forEachIndexed { index, (name, amount) ->
-                    ChartBar(name, amount, accountTotals.maxOf { it.second }, ChartColors[(index + 1) % ChartColors.size], onClick = { onAccount(name) })
+            CardBlock {
+                SectionTitle("Spending by account")
+                if (accountTotals.isEmpty()) {
+                    Text("No account activity for this billing period yet.", color = colors.onSurfaceVariant)
+                } else {
+                    accountTotals.forEachIndexed { index, (name, amount) ->
+                        ChartBar(name, amount, accountTotals.maxOf { it.second }, chartColors[(index + 1) % chartColors.size], onClick = { onAccount(name) })
+                    }
                 }
             }
         }
         item {
             val year = LocalDate.now().year
-            SectionTitle("Spending this year $year")
             val monthly = (1..12).map { monthNumber ->
                 val chartMonth = YearMonth.of(year, monthNumber).let { if (data.cycleStartDay == 1) it else it.minusMonths(1) }
                 transactionsForYearPeriod(
@@ -915,17 +1090,18 @@ private fun OverviewPage(
                 ).sumOf { it.amount }
             }
             CardBlock {
+                SectionTitle("Spending this year $year")
                 Row(Modifier.fillMaxWidth().height(126.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
                     monthly.forEachIndexed { index, amount ->
                         val barFraction = if (monthly.maxOrNull() == 0.0) 0.03f else (amount / monthly.maxOrNull()!!).toFloat().coerceAtLeast(0.03f)
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
                             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
-                                Box(Modifier.fillMaxWidth(0.66f).fillMaxHeight(barFraction).clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)).background(if (index % 2 == 0) Forest else Sage))
+                                Box(Modifier.fillMaxWidth(0.66f).fillMaxHeight(barFraction).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)).background(if (index % 2 == 0) colors.primary else colors.secondary))
                             }
                             Text(
                                 YearMonth.of(year, index + 1).month.name.take(3),
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = Color.Gray,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
                         }
@@ -951,14 +1127,24 @@ private fun SummaryCard(
     amount: String,
     caption: String,
     background: Color,
+    contentColor: Color,
     modifier: Modifier = Modifier,
     onEdit: (() -> Unit)? = null,
     editDescription: String = "Edit excluded accounts",
     onClick: (() -> Unit)? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(24.dp)
     Card(
-        modifier.fillMaxWidth().height(124.dp).then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)),
-        colors = CardDefaults.cardColors(containerColor = background, contentColor = if (background == Ink || background == Forest) Color.White else Ink),
+        modifier.fillMaxWidth().height(124.dp)
+            .border(BorderStroke(1.dp, colors.outline.copy(alpha = 0.38f)), shape)
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)),
+        shape = shape,
+        colors = CardDefaults.cardColors(
+            containerColor = background,
+            contentColor = contentColor,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -970,7 +1156,7 @@ private fun SummaryCard(
                 }
             }
             Text(amount, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 5.dp), maxLines = 1, softWrap = false)
-            Text(caption, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp), color = if (background == Ink || background == Forest) Color.White.copy(alpha = 0.78f) else Color.Gray, maxLines = 2)
+            Text(caption, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp), color = contentColor.copy(alpha = 0.78f), maxLines = 2)
         }
     }
 }
@@ -986,7 +1172,7 @@ private fun AccountTotalsDialog(
         title = { Text(title) },
         text = {
             if (totals.isEmpty()) {
-                Text("No matching transactions for this billing period.", color = Color.Gray)
+                Text("No matching transactions for this billing period.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Column(
                     Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
@@ -1010,6 +1196,278 @@ private fun CompactAddFabContent(label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
         Text(label)
+    }
+}
+
+@Composable
+private fun BillingCycleExportDialog(
+    startMonth: YearMonth,
+    endMonth: YearMonth,
+    cycleStartDay: Int,
+    onStartMonthChange: (YearMonth) -> Unit,
+    onEndMonthChange: (YearMonth) -> Unit,
+    onDismiss: () -> Unit,
+    onExport: (YearMonth, YearMonth) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export billing cycles") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    "Choose the first and last billing cycles to include. Each cycle will start on the billing day set in Settings.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                BillingCycleMonthSelector(
+                    label = "From",
+                    month = startMonth,
+                    cycleStartDay = cycleStartDay,
+                    onPrevious = { onStartMonthChange(startMonth.minusMonths(1)) },
+                    onNext = {
+                        val next = startMonth.plusMonths(1)
+                        onStartMonthChange(next)
+                        if (next > endMonth) onEndMonthChange(next)
+                    },
+                )
+                BillingCycleMonthSelector(
+                    label = "Through",
+                    month = endMonth,
+                    cycleStartDay = cycleStartDay,
+                    canGoPrevious = endMonth > startMonth,
+                    onPrevious = { onEndMonthChange(endMonth.minusMonths(1)) },
+                    onNext = { onEndMonthChange(endMonth.plusMonths(1)) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onExport(startMonth, endMonth) },
+                enabled = endMonth >= startMonth,
+            ) {
+                Text("Choose save location")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun BillingCycleMonthSelector(
+    label: String,
+    month: YearMonth,
+    cycleStartDay: Int,
+    canGoPrevious: Boolean = true,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPrevious, enabled = canGoPrevious, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous $label billing cycle")
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    month.format(DateTimeFormatter.ofPattern("MMM yyyy", PhilippinesLocale)),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "${cycleStartDate(month, cycleStartDay).format(DateFormat)} – ${periodEnd(month, cycleStartDay).format(DateFormat)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next $label billing cycle")
+            }
+        }
+    }
+}
+
+private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
+    require(request.endMonth >= request.startMonth) { "The last billing cycle must not be before the first." }
+    val document = PdfDocument()
+    val output = ByteArrayOutputStream()
+    var pageNumber = 0
+    try {
+        var month = request.startMonth
+        while (month <= request.endMonth) {
+            val transactions = transactionsForStatementPeriod(
+                request.data.transactions,
+                month,
+                request.data.cycleStartDay,
+            ).sortedWith(compareBy<Transaction> { it.date }.thenBy { it.createdAt })
+            var transactionIndex = 0
+            var continuation = false
+            do {
+                pageNumber += 1
+                val pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNumber).create()
+                val page = document.startPage(pageInfo)
+                val canvas = page.canvas
+                val ink = AndroidColor.rgb(31, 41, 58)
+                val muted = AndroidColor.rgb(91, 105, 127)
+                val line = AndroidColor.rgb(222, 228, 237)
+                val accent = AndroidColor.rgb(66, 105, 200)
+                val regular = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = ink
+                    textSize = 10f
+                    typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                }
+                val small = Paint(regular).apply {
+                    color = muted
+                    textSize = 8.5f
+                }
+                val heading = Paint(regular).apply {
+                    textSize = 19f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }
+                val subheading = Paint(regular).apply {
+                    textSize = 11f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }
+                val amountPaint = Paint(subheading).apply {
+                    textAlign = Paint.Align.RIGHT
+                }
+
+                canvas.drawText("PawBudget", 40f, 42f, heading)
+                val cycleLabel = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", PhilippinesLocale))
+                canvas.drawText(
+                    if (continuation) "$cycleLabel · continued" else cycleLabel,
+                    40f,
+                    63f,
+                    subheading,
+                )
+                canvas.drawText(
+                    "${cycleStartDate(month, request.data.cycleStartDay).format(DateFormat)} – " +
+                        periodEnd(month, request.data.cycleStartDay).format(DateFormat),
+                    40f,
+                    79f,
+                    small,
+                )
+                canvas.drawLine(40f, 92f, 555f, 92f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = line
+                    strokeWidth = 1f
+                })
+
+                var y = 112f
+                if (!continuation) {
+                    val credit = transactions.filter { it.paymentType == "credit" }
+                    val metrics = listOf(
+                        "Total spending" to transactions.sumOf { it.amount },
+                        "Paid directly" to transactions.filter { it.paymentType != "credit" }.sumOf { it.amount },
+                        "Credit paid" to credit.filter { it.isPaid }.sumOf { it.amount },
+                        "Credit pending" to credit.filterNot { it.isPaid }.sumOf { it.amount },
+                    )
+                    canvas.drawText("Summary", 40f, y, subheading)
+                    y += 12f
+                    val cellWidth = 250f
+                    metrics.forEachIndexed { index, (label, amount) ->
+                        val column = index % 2
+                        val row = index / 2
+                        val left = 40f + column * 265f
+                        val top = y + row * 42f
+                        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = AndroidColor.rgb(243, 246, 251)
+                        }
+                        canvas.drawRoundRect(left, top, left + cellWidth, top + 36f, 6f, 6f, fill)
+                        canvas.drawText(label, left + 10f, top + 14f, small)
+                        canvas.drawText(money(amount), left + 10f, top + 29f, subheading)
+                    }
+                    y += 88f
+                } else {
+                    y += 8f
+                }
+
+                canvas.drawText("Transactions", 40f, y, subheading)
+                y += 18f
+                canvas.drawText("Date", 40f, y, small)
+                canvas.drawText("Description", 125f, y, small)
+                canvas.drawText("Amount", 555f, y, amountPaint.apply { color = muted })
+                y += 8f
+                canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = line
+                    strokeWidth = 0.8f
+                })
+                y += 5f
+
+                if (transactions.isEmpty() && !continuation) {
+                    canvas.drawText("No transactions in this billing cycle.", 40f, y + 18f, small)
+                } else {
+                    while (transactionIndex < transactions.size && y + 43f <= 790f) {
+                        val transaction = transactions[transactionIndex]
+                        canvas.drawText(displayDate(transaction.date), 40f, y + 14f, small)
+                        canvas.drawText(
+                            fitPdfText(transaction.description, regular, 315f),
+                            125f,
+                            y + 14f,
+                            regular,
+                        )
+                        canvas.drawText(money(transaction.amount), 555f, y + 14f, amountPaint.apply { color = ink })
+                        val paymentStatus = if (transaction.paymentType == "credit") {
+                            if (transaction.isPaid) "Credit · Paid" else "Credit · Pending"
+                        } else {
+                            "Paid directly"
+                        }
+                        val details = "${transaction.category} · ${transaction.account} · $paymentStatus"
+                        canvas.drawText(fitPdfText(details, small, 410f), 125f, y + 29f, small)
+                        y += 38f
+                        canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = line
+                            strokeWidth = 0.5f
+                        })
+                        y += 5f
+                        transactionIndex += 1
+                    }
+                }
+                canvas.drawText("PawBudget · Page $pageNumber", 40f, 820f, small)
+                document.finishPage(page)
+                continuation = true
+            } while (transactionIndex < transactions.size)
+            month = month.plusMonths(1)
+        }
+        document.writeTo(output)
+        return output.toByteArray()
+    } finally {
+        document.close()
+    }
+}
+
+private fun fitPdfText(value: String, paint: Paint, maxWidth: Float): String {
+    if (paint.measureText(value) <= maxWidth) return value
+    var end = value.length
+    while (end > 0 && paint.measureText(value.substring(0, end) + "…") > maxWidth) end--
+    return if (end == 0) "" else value.substring(0, end) + "…"
+}
+
+@Composable
+private fun FloatingNavigationItem(
+    item: Page,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier.fillMaxHeight().clickable(
+            interactionSource = null,
+            indication = null,
+            onClick = onClick,
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            item.symbol,
+            color = if (selected) colors.primary else colors.onSurface,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+        )
+        Text(
+            item.label,
+            color = if (selected) colors.primary else colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            maxLines = 1,
+        )
     }
 }
 
@@ -1065,12 +1523,16 @@ private fun BudgetAccountExclusionDialog(
 
 @Composable
 private fun ChartBar(name: String, amount: Double, maximum: Double, color: Color, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp)) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable(interactionSource = null, indication = null, onClick = onClick)
+            .padding(vertical = 6.dp),
+    ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
             Text(money(amount), style = MaterialTheme.typography.bodySmall)
         }
-        Box(Modifier.fillMaxWidth().padding(top = 5.dp).height(7.dp).clip(CircleShape).background(Color(0xFFE9E6DC))) {
+        Box(Modifier.fillMaxWidth().padding(top = 5.dp).height(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
             Box(Modifier.fillMaxWidth((amount / maximum).toFloat().coerceIn(0f, 1f)).height(7.dp).clip(CircleShape).background(color))
         }
     }
@@ -1101,21 +1563,37 @@ private fun TransactionsPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SectionTitle("All Transactions", modifier = Modifier.weight(1f))
-                FilterChip(
-                    selected = paymentTypeFilter == null || paymentTypeFilter == "paid",
-                    onClick = { onPaymentTypeFilter(if (paymentTypeFilter == "paid") null else "paid") },
-                    label = { Text("Cash") },
+                SectionTitle(
+                    "All Transactions",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
                 )
                 FilterChip(
-                    selected = paymentTypeFilter == null || paymentTypeFilter == "credit",
+                    selected = paymentTypeFilter == "paid",
+                    onClick = { onPaymentTypeFilter(if (paymentTypeFilter == "paid") null else "paid") },
+                    label = { Text("Cash") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color.Transparent,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedContainerColor = Color.White,
+                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+                FilterChip(
+                    selected = paymentTypeFilter == "credit",
                     onClick = { onPaymentTypeFilter(if (paymentTypeFilter == "credit") null else "credit") },
                     label = { Text("Credit") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color.Transparent,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedContainerColor = Color.White,
+                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                    ),
                 )
             }
             filter?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Filtered: ${it.label}", color = Forest, modifier = Modifier.weight(1f))
+                    Text("Filtered: ${it.label}", color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClearFilter) { Text("Clear") }
                 }
             }
@@ -1136,15 +1614,15 @@ private fun TransactionsPage(
 
 @Composable
 private fun TransactionCard(transaction: Transaction, onClick: () -> Unit) {
-    CardBlock(modifier = Modifier.clickable(onClick = onClick)) {
+    CardBlock(modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onClick)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(transaction.description, fontWeight = FontWeight.SemiBold)
-                Text("${transaction.category} · ${transaction.account}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text("${transaction.category} · ${transaction.account}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     "${displayDate(transaction.date)} · ${if (transaction.paymentType == "credit") "Credit${if (transaction.isPaid) " · Paid" else " · Pending"}" else "Paid"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Forest,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -1169,8 +1647,23 @@ private fun PendingPage(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
     ) {
         item {
-            SectionTitle("Pending payments")
-            Text("${unpaid.size} unpaid · ${money(unpaid.sumOf { it.amount })}", color = Color.Gray)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SectionTitle(
+                    "Pending Payments",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    "${unpaid.size} unpaid · ${money(unpaid.sumOf { it.amount })}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
         }
         if (unpaid.isEmpty()) item { EmptyMessage("No pending credit payments for this billing period.") }
         items(unpaid, key = { "unpaid-${it.id}" }) { item ->
@@ -1186,10 +1679,10 @@ private fun PendingPage(
 @Composable
 private fun CreditPaymentCard(item: Transaction, selected: Boolean, onSelect: (Boolean) -> Unit, onClick: () -> Unit) {
     CardBlock(
-        background = if (item.isPaid) Color(0xFFF0EEE7) else Color(0xFFFFFEFA),
+        background = if (item.isPaid) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
         contentPadding = 10.dp,
         spacing = 2.dp,
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onClick),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = selected, onCheckedChange = onSelect)
@@ -1201,19 +1694,19 @@ private fun CreditPaymentCard(item: Transaction, selected: Boolean, onSelect: (B
                     item.description,
                     fontWeight = FontWeight.SemiBold,
                     textDecoration = if (item.isPaid) TextDecoration.LineThrough else TextDecoration.None,
-                    color = if (item.isPaid) Color.Gray else Ink,
+                    color = if (item.isPaid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
                 Text(
                     "${item.category} · ${item.account}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
                 Text(
                     displayDate(item.date),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Forest,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                 )
             }
@@ -1235,10 +1728,13 @@ private fun BudgetsPage(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    SectionTitle("Budgets")
-                    Text("${budgets.size} budgets · ${money(budgets.sumOf { it.amount })} total", color = Color.Gray)
-                }
+                SectionTitle("Budgets", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "${budgets.size} · ${money(budgets.sumOf { it.amount })}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
             }
         }
         if (budgets.isEmpty()) item { EmptyMessage("No budgets for this billing period yet.") }
@@ -1247,7 +1743,7 @@ private fun BudgetsPage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(budget.person, fontWeight = FontWeight.SemiBold)
-                        Text("Budget for ${displayDate(budget.periodStart)}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Text("Budget for ${displayDate(budget.periodStart)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(money(budget.amount), fontWeight = FontWeight.SemiBold)
@@ -1272,13 +1768,28 @@ private fun TodoPage(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = 120.dp),
     ) {
         item {
-            SectionTitle("To-do List")
-            Text("${todos.count { !it.completed }} remaining · ${todos.count { it.completed }} completed", color = Color.Gray)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SectionTitle(
+                    "To-do List",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    "${todos.count { !it.completed }} remaining · ${todos.count { it.completed }} completed",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
         }
         if (todos.isEmpty()) item { EmptyMessage("No tasks for this billing period yet. Add one to get started.") }
         items(todos.sortedBy { it.completed }, key = { it.id }) { todo ->
             CardBlock(
-                background = if (todo.completed) Color(0xFFF0EEE7) else Color(0xFFFFFEFA),
+                background = if (todo.completed) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                 contentPadding = 10.dp,
                 spacing = 2.dp,
                 modifier = Modifier.clickable { onEdit(todo) },
@@ -1287,12 +1798,12 @@ private fun TodoPage(
                     Checkbox(checked = todo.id in selectedIds, onCheckedChange = { onSelect(todo.id, it) })
                     Text(
                         todo.title,
-                        color = if (todo.completed) Color.Gray else Ink,
+                        color = if (todo.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         textDecoration = if (todo.completed) TextDecoration.LineThrough else TextDecoration.None,
                         maxLines = 2,
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                     )
-                    todo.amount?.let { Text(money(it), style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1) }
+                    todo.amount?.let { Text(money(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
                 }
             }
         }
@@ -1309,6 +1820,7 @@ private fun SettingsPage(
     onAddAccount: (String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onExport: () -> Unit,
+    onExportPdf: () -> Unit,
     onShare: () -> Unit,
     onImport: () -> Unit,
     currentVersion: String,
@@ -1338,7 +1850,7 @@ private fun SettingsPage(
                     else -> updateMessage
                 }
                 Text("Current Version: $currentVersion $versionStatus", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                Text("Vibe Coded by: Gabriel Royo Jr.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text("Vibe Coded by: Gabriel Royo Jr.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 downloadProgress?.let { progress ->
                     if (progress.percent == null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1353,7 +1865,7 @@ private fun SettingsPage(
                             if (progress.totalBytes > 0) " of ${formatMegabytes(progress.totalBytes)} (${progress.percent ?: 0}%)"
                             else "",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.Gray,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1379,7 +1891,7 @@ private fun SettingsPage(
         item {
                 CardBlock {
                     SectionTitle("Billing cycle")
-                    Text("Choose the day each monthly billing period starts. Short months use their last day.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Choose the day each monthly billing period starts. Short months use their last day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     var expanded by remember { mutableStateOf(false) }
                     Box {
                         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
@@ -1399,13 +1911,19 @@ private fun SettingsPage(
         item {
                 CardBlock {
                     SectionTitle("Backup and restore")
-                    Text("Export a .pawbudget backup or share it through a messaging app. Imports support PawBudget backups and older JSON files.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Export a .pawbudget backup or share it through a messaging app. Imports support PawBudget backups and older JSON files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) { Text("Export") }
                         OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) { Text("Share") }
                         OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Text("Import") }
                     }
-                    Text(status, Modifier.padding(top = 8.dp), color = Forest, style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(
+                        onClick = onExportPdf,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Text("Export PDF")
+                    }
+                    Text(status, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                 }
         }
         item {
@@ -1420,8 +1938,8 @@ private fun SettingsPage(
         }
         item {
                 Column(Modifier.padding(horizontal = 4.dp)) {
-                Text("PawBudget saves your data only on this device.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                Text("Keep a backup before uninstalling.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                Text("PawBudget saves your data only on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Text("Keep a backup before uninstalling.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -1446,12 +1964,12 @@ private fun SettingsListCard(
                 Icon(Icons.Default.Add, "Add $itemLabel")
             }
         }
-        if (values.isEmpty()) Text("No ${title.lowercase()} yet.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        if (values.isEmpty()) Text("No ${title.lowercase()} yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         values.forEach { item ->
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(item, Modifier.weight(1f))
                 IconButton(onClick = { onRemove(item) }) {
-                    Icon(Icons.Default.Delete, "Remove $item", tint = Color(0xFF9D5145))
+                    Icon(Icons.Default.Delete, "Remove $item", tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -1523,14 +2041,14 @@ private fun TransactionEditor(
                         }
                     }
                 }
-                error?.let { Text(it, color = Color(0xFF9D5145), style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFF9D5145)) }
+                    TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
                 TextButton(onClick = {
                     val amount = amountText.toDoubleOrNull()
@@ -1583,17 +2101,17 @@ private fun BudgetEditor(
         title = { Text(if (initial == null) "Add budget" else "Edit budget") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Billing period starting ${displayDate(initial?.periodStart ?: defaultPeriod)}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text("Billing period starting ${displayDate(initial?.periodStart ?: defaultPeriod)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(person, { person = it }, label = { Text("Person") }, singleLine = true)
                 OutlinedTextField(amountText, { amountText = it }, label = { Text("Amount (PHP)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                error?.let { Text(it, color = Color(0xFF9D5145)) }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFF9D5145)) }
+                    TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
                 TextButton(onClick = {
                     val amount = amountText.toDoubleOrNull()
@@ -1629,14 +2147,14 @@ private fun TodoEditor(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                error?.let { Text(it, color = Color(0xFF9D5145)) }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFF9D5145)) }
+                    TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
                 TextButton(onClick = {
                     val amount = amountText.toDoubleOrNull()
@@ -1681,25 +2199,36 @@ private fun SelectionField(label: String, selected: String, options: List<String
 
 @Composable
 private fun CardBlock(
-    background: Color = Color(0xFFFFFEFA),
+    background: Color? = null,
     contentPadding: androidx.compose.ui.unit.Dp = 14.dp,
     spacing: androidx.compose.ui.unit.Dp = 6.dp,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(22.dp)
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = background),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = modifier.fillMaxWidth().border(
+            BorderStroke(1.dp, colors.outline.copy(alpha = 0.38f)),
+            shape,
+        ),
+        shape = shape,
+        colors = CardDefaults.cardColors(
+            containerColor = background ?: colors.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
     ) {
         Column(Modifier.padding(contentPadding), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }
 
 @Composable
-private fun SectionTitle(title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier = modifier, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+private fun SectionTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium,
+) {
+    Text(title, modifier = modifier, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -1715,12 +2244,16 @@ private fun SelectionActionBar(
     onClearSelection: () -> Unit,
     onUndoMove: (() -> Unit)? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val isDarkTheme = isSystemInDarkTheme()
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFFFFFEFA),
-        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(24.dp),
+        color = colors.surface.copy(alpha = if (isDarkTheme) 0.94f else 0.82f),
+        contentColor = colors.onSurface,
+        shadowElevation = 10.dp,
         tonalElevation = 4.dp,
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.48f)),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
@@ -1732,7 +2265,7 @@ private fun SelectionActionBar(
                 Text("Total · ${money(totalAmount)}", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
             secondaryInfo?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = Forest)
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -1780,8 +2313,8 @@ private fun UndoMoveButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
         onClick = onClick,
         label = { Text("Undo Move") },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = Color(0xFFF4D8D4),
-            selectedLabelColor = Color(0xFF9D5145),
+            selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
         ),
         modifier = modifier,
     )
@@ -1789,15 +2322,15 @@ private fun UndoMoveButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
 
 @Composable
 private fun EmptyMessage(text: String) {
-    CardBlock { Text(text, color = Color.Gray, style = MaterialTheme.typography.bodyMedium) }
+    CardBlock { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
 }
 
 @Composable
 private fun ErrorScreen(message: String) {
-    Surface(Modifier.fillMaxSize(), color = Paper) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center) {
             Text("PawBudget could not open", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(message, Modifier.padding(top = 8.dp), color = Color(0xFF9D5145))
+            Text(message, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error)
         }
     }
 }
