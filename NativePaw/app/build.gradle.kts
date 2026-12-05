@@ -24,8 +24,8 @@ android {
         applicationId = "com.zephiiel.ledger"
         minSdk = 24
         targetSdk = 36
-        versionCode = 13
-        versionName = "3.2.1"
+        versionCode = 15
+        versionName = "3.2.3"
     }
 
     buildFeatures {

@@ -379,6 +379,7 @@ private fun PawBudgetApp(
     var selectedTodoIds by remember { mutableStateOf(setOf<String>()) }
     var pendingActionUndo by remember { mutableStateOf<PendingActionUndo?>(null) }
     var pendingActionConfirmation by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var pendingBillingMove by remember { mutableStateOf<List<Transaction>?>(null) }
     var showProfileManager by remember { mutableStateOf(false) }
     var showProfileSettings by remember { mutableStateOf(false) }
     var profileSettingsId by remember { mutableStateOf(activeProfileId) }
@@ -532,6 +533,22 @@ private fun PawBudgetApp(
         if (persist(data.copy(transactions = restored))) pendingActionUndo = null
     }
 
+    fun requestBillingMove(moving: List<Transaction>, targetMonth: YearMonth) {
+        val targetPeriod = periodStartLabel(targetMonth, data.cycleStartDay)
+        val previous = moving.associateBy { it.id }
+        pendingActionConfirmation = "Move selected payments to the ${targetMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", PhilippinesLocale))} billing cycle?" to {
+            if (moving.isNotEmpty() && persist(data.copy(transactions = data.transactions.map {
+                    if (it.id in previous) it.copy(billingPeriodStart = targetPeriod) else it
+                }))) {
+                pendingActionUndo = PendingActionUndo(
+                    previousTransactions = previous,
+                    billingPeriodApplied = targetPeriod,
+                )
+                selectedPendingIds = emptySet()
+            }
+        }
+    }
+
     fun finishOnboarding() {
         try {
             store.markOnboardingCompleted()
@@ -670,7 +687,10 @@ private fun PawBudgetApp(
     val visiblePeriodTransactions = remember(periodTransactions, data.excludedAccounts) {
         transactionsExcludingAccounts(periodTransactions, data.excludedAccounts.toSet())
     }
-    val selectedPendingTransactions = statementPeriodTransactions.filter {
+    val visibleStatementTransactions = remember(statementPeriodTransactions, data.excludedAccounts) {
+        transactionsExcludingAccounts(statementPeriodTransactions, data.excludedAccounts.toSet())
+    }
+    val selectedPendingTransactions = visibleStatementTransactions.filter {
         it.id in selectedPendingIds && it.paymentType == "credit"
     }
     val selectedTodos = data.todos.filter {
@@ -837,7 +857,7 @@ private fun PawBudgetApp(
                 modifier = Modifier.fillMaxSize(),
             )
             Page.Pending -> PendingPage(
-                statementPeriodTransactions,
+                visibleStatementTransactions,
                 selectedPendingIds,
                 isDarkTheme = isDarkTheme,
                 onSelect = { id, selected ->
@@ -974,23 +994,10 @@ private fun PawBudgetApp(
                                 }
                             }
                     },
-                    secondaryAction = if (selectionIsPaid) null else "Next billing",
+                    secondaryAction = if (selectionIsPaid) null else "Move Billing",
                     onSecondaryAction = if (selectionIsPaid) null else {
                         {
-                            val moving = selectedPendingTransactions.filterNot { it.isPaid }.toList()
-                            pendingActionConfirmation = "Move selected payments to the next billing cycle?" to {
-                                val targetPeriod = periodStartLabel(selectedMonth.plusMonths(1), data.cycleStartDay)
-                                val previous = moving.associateBy { it.id }
-                                if (moving.isNotEmpty() && persist(data.copy(transactions = data.transactions.map {
-                                        if (it.id in previous) it.copy(billingPeriodStart = targetPeriod) else it
-                                    }))) {
-                                    pendingActionUndo = PendingActionUndo(
-                                        previousTransactions = previous,
-                                        billingPeriodApplied = targetPeriod,
-                                    )
-                                    selectedPendingIds = emptySet()
-                                }
-                            }
+                            pendingBillingMove = selectedPendingTransactions.filterNot { it.isPaid }.toList()
                         }
                     },
                     onClearSelection = { selectedPendingIds = emptySet() },
@@ -1226,6 +1233,28 @@ private fun PawBudgetApp(
             },
             dismissButton = {
                 TextButton(onClick = { pendingActionConfirmation = null }) { Text("Cancel") }
+            },
+        )
+    }
+    pendingBillingMove?.let { moving ->
+        AlertDialog(
+            onDismissRequest = { pendingBillingMove = null },
+            title = { Text("Move Billing") },
+            text = { Text("Choose where to move the selected unpaid payments.") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        pendingBillingMove = null
+                        requestBillingMove(moving, selectedMonth.minusMonths(1))
+                    }) { Text("Previous Billing") }
+                    TextButton(onClick = {
+                        pendingBillingMove = null
+                        requestBillingMove(moving, selectedMonth.plusMonths(1))
+                    }) { Text("Next Billing") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBillingMove = null }) { Text("Cancel") }
             },
         )
     }
@@ -1956,18 +1985,24 @@ private fun OverviewPage(
     ) {
         item {
             Column(Modifier.padding(bottom = 4.dp)) {
-                Text("YOUR MONEY, IN FOCUS", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
                 Row(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        "Monthly overview",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "YOUR MONEY, IN FOCUS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Monthly overview",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                     ProfileAvatar(profile, Modifier.padding(start = 8.dp).clickable(
                         interactionSource = null,
                         indication = null,
@@ -1983,7 +2018,11 @@ private fun OverviewPage(
                     SummaryCard(
                         "Budget remaining",
                         money(remaining),
-                        "${money(pendingIncludedRemaining)} Pending payments included.",
+                        if (pendingCredit > 0.0) {
+                            "${money(pendingIncludedRemaining)} Pending payments included."
+                        } else {
+                            "${money(budgetTotal)} total budget."
+                        },
                         colors.primary,
                         colors.onPrimary,
                         Modifier.weight(1f),
@@ -2013,11 +2052,10 @@ private fun OverviewPage(
                     SummaryCard(
                         "Credit used",
                         money(credit),
-                        buildString {
-                            if (previousUnbilledCredit > 0) {
-                                append("+ ${money(previousUnbilledCredit)} from Previous Unbilled. ")
-                            }
-                            append("Charged to your credit accounts.")
+                        if (previousUnbilledCredit > 0.0) {
+                            "+${money(previousUnbilledCredit)} from previous month unbilled."
+                        } else {
+                            "Charged to your credit accounts."
                         },
                         colors.primary,
                         colors.onTertiary,
@@ -2970,7 +3008,7 @@ private fun SettingsPage(
                     else -> updateMessage
                 }
                 Text("Current Version: $currentVersion $versionStatus", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                Text("Vibe Coded by: Gabriel Royo Jr.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("App Created by: Gabriel Royo Jr.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 downloadProgress?.let { progress ->
                     if (progress.percent == null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
