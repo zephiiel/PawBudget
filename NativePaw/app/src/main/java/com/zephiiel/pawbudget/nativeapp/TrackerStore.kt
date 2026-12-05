@@ -9,7 +9,35 @@ data class ExclusionProfile(
     val name: String,
     val excludedAccounts: List<String>,
     val photoPath: String? = null,
+    val budgets: List<Budget> = emptyList(),
 )
+
+internal fun profileBudgetsToJson(budgets: List<Budget>): JSONArray = JSONArray().apply {
+    budgets.forEach { budget ->
+        put(
+            JSONObject()
+                .put("id", budget.id)
+                .put("periodStart", budget.periodStart)
+                .put("person", budget.person)
+                .put("amount", budget.amount),
+        )
+    }
+}
+
+internal fun profileBudgetsFromJson(array: JSONArray): List<Budget> =
+    List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+        val amount = item.getDouble("amount")
+        require(amount.isFinite() && amount > 0.0) { "Profile budget amounts must be greater than zero." }
+        val periodStart = item.getString("periodStart")
+        java.time.LocalDate.parse(periodStart)
+        Budget(
+            id = item.getString("id"),
+            periodStart = periodStart,
+            person = item.getString("person"),
+            amount = amount,
+        )
+    }
 
 enum class AppThemeMode(val label: String) {
     Light("Light"),
@@ -84,7 +112,10 @@ class TrackerStore(context: Context) {
         }
     }
 
-    fun loadProfiles(currentExclusions: List<String>): List<ExclusionProfile> {
+    fun loadProfiles(
+        currentExclusions: List<String>,
+        currentBudgets: List<Budget>,
+    ): List<ExclusionProfile> {
         val saved = preferences.getString("profiles", null)
         if (saved == null) {
             val initial = listOf(
@@ -92,6 +123,7 @@ class TrackerStore(context: Context) {
                     id = "default",
                     name = "Default",
                     excludedAccounts = currentExclusions.distinct().sorted(),
+                    budgets = currentBudgets,
                 ),
             )
             saveProfileState(load(), initial, initial.single().id)
@@ -100,24 +132,40 @@ class TrackerStore(context: Context) {
         return try {
             val array = JSONArray(saved)
             require(array.length() > 0) { "At least one profile is required." }
-            List(array.length()) { index ->
+            val ids = List(array.length()) { index -> array.getJSONObject(index).getString("id") }
+            val storedActiveId = preferences.getString("activeProfileId", null)
+            val legacyBudgetOwnerId = storedActiveId?.takeIf(ids::contains) ?: ids.first()
+            var needsMigration = false
+            val profiles = List(array.length()) { index ->
                 val item = array.getJSONObject(index)
                 val id = item.getString("id").takeIf(String::isNotBlank)
                     ?: throw IllegalArgumentException("A profile is missing its ID.")
                 val name = item.getString("name").trim().takeIf(String::isNotEmpty)
                     ?: throw IllegalArgumentException("A profile name cannot be empty.")
                 val exclusions = item.getJSONArray("excludedAccounts")
+                val profileBudgets = if (item.has("budgets")) {
+                    profileBudgetsFromJson(item.getJSONArray("budgets"))
+                } else {
+                    needsMigration = true
+                    if (id == legacyBudgetOwnerId) currentBudgets else emptyList()
+                }
                 ExclusionProfile(
                     id = id,
                     name = name,
                     excludedAccounts = List(exclusions.length()) { exclusions.getString(it) }.distinct().sorted(),
                     photoPath = item.optString("photoPath").takeIf(String::isNotBlank),
+                    budgets = profileBudgets,
                 )
-            }.also { profiles ->
-                require(profiles.map { it.id }.distinct().size == profiles.size) {
+            }.also { loadedProfiles ->
+                require(loadedProfiles.map { it.id }.distinct().size == loadedProfiles.size) {
                     "Profile IDs must be unique."
                 }
+                if (needsMigration) {
+                    saveProfileState(load(), loadedProfiles, legacyBudgetOwnerId)
+                }
+                loadedProfiles
             }
+            profiles
         } catch (error: Exception) {
             throw IllegalStateException("Could not read saved PawBudget profiles: ${error.message}", error)
         }
@@ -142,6 +190,7 @@ class TrackerStore(context: Context) {
                     put("name", profile.name)
                     put("excludedAccounts", JSONArray(profile.excludedAccounts.distinct().sorted()))
                     profile.photoPath?.let { put("photoPath", it) }
+                    put("budgets", profileBudgetsToJson(profile.budgets))
                 })
             }
         }

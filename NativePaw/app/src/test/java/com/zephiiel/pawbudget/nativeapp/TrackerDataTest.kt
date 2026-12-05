@@ -191,6 +191,25 @@ class TrackerDataTest {
     }
 
     @Test
+    fun profileBudgetsRoundTripIndependentlyAndPendingBalanceSubtractsUnpaidCredit() {
+        val firstProfileBudgets = listOf(
+            Budget("budget-a", "2026-10-01", "Household", 40000.0),
+        )
+        val secondProfileBudgets = listOf(
+            Budget("budget-b", "2026-10-01", "Personal", 10000.0),
+        )
+        assertEquals(firstProfileBudgets, profileBudgetsFromJson(profileBudgetsToJson(firstProfileBudgets)))
+        assertEquals(secondProfileBudgets, profileBudgetsFromJson(profileBudgetsToJson(secondProfileBudgets)))
+
+        val transactions = listOf(
+            Transaction("paid", "2026-10-05", "Paid spending", "Other", 13818.0, "Cash", "paid", true),
+            Transaction("pending", "2026-10-05", "Unpaid credit", "Other", 8799.0, "Card", "credit", false),
+        )
+        assertEquals(26182.0, budgetRemainingExcludingUnpaidCredit(40000.0, transactions, emptySet()), 0.0)
+        assertEquals(17383.0, budgetRemaining(40000.0, transactions, emptySet()), 0.0)
+    }
+
+    @Test
     fun releaseVersionComparisonHandlesOptionalPatchComponents() {
         assertTrue(compareVersions(listOf(1, 2, 1), listOf(1, 2, 0)) > 0)
         assertEquals(0, compareVersions(listOf(1, 2), listOf(1, 2, 0)))

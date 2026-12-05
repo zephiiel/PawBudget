@@ -350,7 +350,7 @@ private fun PawBudgetApp(
         return
     }
     var data by remember { mutableStateOf(loadResult.getOrThrow()) }
-    val profilesResult = remember { runCatching { store.loadProfiles(data.excludedAccounts) } }
+    val profilesResult = remember { runCatching { store.loadProfiles(data.excludedAccounts, data.budgets) } }
     if (profilesResult.isFailure) {
         ErrorScreen(profilesResult.exceptionOrNull()?.message ?: "Could not load PawBudget profiles.")
         return
@@ -423,7 +423,10 @@ private fun PawBudgetApp(
         return try {
             val updatedProfiles = profiles.map { profile ->
                 if (profile.id == activeProfileId) {
-                    profile.copy(excludedAccounts = next.excludedAccounts.distinct().sorted())
+                    profile.copy(
+                        excludedAccounts = next.excludedAccounts.distinct().sorted(),
+                        budgets = next.budgets,
+                    )
                 } else {
                     profile
                 }
@@ -441,7 +444,10 @@ private fun PawBudgetApp(
 
     fun activateProfile(profileId: String) {
         val selected = profiles.firstOrNull { it.id == profileId } ?: return
-        val nextData = data.copy(excludedAccounts = selected.excludedAccounts)
+        val nextData = data.copy(
+            excludedAccounts = selected.excludedAccounts,
+            budgets = selected.budgets,
+        )
         val updatedProfiles = profiles.map { profile ->
             if (profile.id == profileId) {
                 profile.copy(excludedAccounts = selected.excludedAccounts.distinct().sorted())
@@ -462,7 +468,10 @@ private fun PawBudgetApp(
 
     fun saveProfileChanges(updatedProfiles: List<ExclusionProfile>, nextActiveProfileId: String = activeProfileId): Boolean {
         val nextActive = updatedProfiles.firstOrNull { it.id == nextActiveProfileId } ?: return false
-        val nextData = data.copy(excludedAccounts = nextActive.excludedAccounts)
+        val nextData = data.copy(
+            excludedAccounts = nextActive.excludedAccounts,
+            budgets = nextActive.budgets,
+        )
         try {
             store.saveProfileState(nextData, updatedProfiles, nextActiveProfileId)
             profiles = updatedProfiles
@@ -490,6 +499,7 @@ private fun PawBudgetApp(
             id = UUID.randomUUID().toString(),
             name = trimmed,
             excludedAccounts = data.excludedAccounts.distinct().sorted(),
+            budgets = emptyList(),
         )
         return saveProfileChanges(profiles + profile, profile.id)
     }
@@ -1852,6 +1862,12 @@ private fun ProfileSettingsDialog(
                         contentColor = Color(0xFFB3261E),
                     ),
                 ) { Text("Delete profile") }
+                Text(
+                    "Budgets and excluded accounts are saved per profile. Transactions and accounts are shared.",
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 HorizontalDivider()
                 Column(
                     Modifier.fillMaxWidth(),
@@ -1943,7 +1959,7 @@ private fun OverviewPage(
                 Text("YOUR MONEY, IN FOCUS", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
                 Row(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     Text(
                         "Monthly overview",
@@ -1967,7 +1983,7 @@ private fun OverviewPage(
                     SummaryCard(
                         "Budget remaining",
                         money(remaining),
-                        "${money(pendingIncludedRemaining)} (Pending Included)\n${money(budgetTotal)} Total budget",
+                        "${money(pendingIncludedRemaining)} Pending payments included.",
                         colors.primary,
                         colors.onPrimary,
                         Modifier.weight(1f),
