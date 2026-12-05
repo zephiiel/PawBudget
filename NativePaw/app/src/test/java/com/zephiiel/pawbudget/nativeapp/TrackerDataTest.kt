@@ -130,6 +130,67 @@ class TrackerDataTest {
     }
 
     @Test
+    fun previousUnbilledCreditCountsOnlyUnpaidCreditFromEarlierSpendingPeriods() {
+        val moved = Transaction(
+            id = "unbilled",
+            date = "2026-10-14",
+            description = "Moved credit",
+            category = "Other",
+            amount = 25.0,
+            account = "Card",
+            paymentType = "credit",
+            isPaid = false,
+            billingPeriodStart = "2026-10-15",
+        )
+        val alreadyPaid = moved.copy(id = "paid", amount = 50.0, isPaid = true)
+        val paidDirectly = moved.copy(id = "direct", amount = 70.0, paymentType = "paid")
+        val currentMonth = moved.copy(
+            id = "current",
+            date = "2026-10-20",
+            amount = 100.0,
+            billingPeriodStart = null,
+        )
+
+        assertEquals(
+            25.0,
+            previousUnbilledCreditAmount(
+                listOf(moved, alreadyPaid, paidDirectly, currentMonth),
+                YearMonth.of(2026, 10),
+                15,
+                emptySet(),
+            ),
+            0.0,
+        )
+        assertEquals(
+            0.0,
+            previousUnbilledCreditAmount(
+                listOf(moved),
+                YearMonth.of(2026, 10),
+                15,
+                setOf("Card"),
+            ),
+            0.0,
+        )
+    }
+
+    @Test
+    fun budgetRemainingCanExcludeUnpaidCreditWhilePendingIncludedShowsAllSpending() {
+        val transactions = listOf(
+            Transaction("cash", "2026-10-20", "Cash", "Other", 100.0, "Cash", "paid", true),
+            Transaction("paid-credit", "2026-10-20", "Paid credit", "Other", 40.0, "Card", "credit", true),
+            Transaction("unpaid-credit", "2026-10-20", "Unpaid credit", "Other", 80.0, "Card", "credit", false),
+            Transaction("excluded", "2026-10-20", "Excluded", "Other", 200.0, "Mama", "paid", true),
+        )
+
+        assertEquals(
+            360.0,
+            budgetRemainingExcludingUnpaidCredit(500.0, transactions, setOf("Mama")),
+            0.0,
+        )
+        assertEquals(280.0, budgetRemaining(500.0, transactions, setOf("Mama")), 0.0)
+    }
+
+    @Test
     fun releaseVersionComparisonHandlesOptionalPatchComponents() {
         assertTrue(compareVersions(listOf(1, 2, 1), listOf(1, 2, 0)) > 0)
         assertEquals(0, compareVersions(listOf(1, 2), listOf(1, 2, 0)))

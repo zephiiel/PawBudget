@@ -2,6 +2,8 @@ package com.zephiiel.pawbudget.nativeapp
 
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
@@ -75,6 +77,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -89,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,6 +105,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
@@ -127,6 +133,7 @@ import java.util.Locale
 import java.util.Locale.Builder
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -162,9 +169,10 @@ private enum class Page(val label: String, val symbol: String) {
 
 private data class TransactionFilter(val label: String, val matches: (Transaction) -> Boolean)
 
-private data class BillingMoveUndo(
-    val previousPeriods: Map<String, String?>,
-    val targetPeriod: String,
+private data class PendingActionUndo(
+    val previousTransactions: Map<String, Transaction>,
+    val paidStatusApplied: Boolean? = null,
+    val billingPeriodApplied: String? = null,
 )
 
 private data class PdfExportRequest(
@@ -173,6 +181,22 @@ private data class PdfExportRequest(
     val endMonth: YearMonth,
     val excludedAccounts: Set<String>,
 )
+
+private fun decodeProfilePhoto(path: String): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        error("The selected file is not a supported image.")
+    }
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > 256 || bounds.outHeight / sampleSize > 256) {
+        sampleSize *= 2
+    }
+    return BitmapFactory.decodeFile(
+        path,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: error("The selected image could not be decoded.")
+}
 
 private fun backupContents(data: TrackerData): String = JSONObject()
     .put("format", "ledger-monthly-tracker")
@@ -326,6 +350,13 @@ private fun PawBudgetApp(
         return
     }
     var data by remember { mutableStateOf(loadResult.getOrThrow()) }
+    val profilesResult = remember { runCatching { store.loadProfiles(data.excludedAccounts) } }
+    if (profilesResult.isFailure) {
+        ErrorScreen(profilesResult.exceptionOrNull()?.message ?: "Could not load PawBudget profiles.")
+        return
+    }
+    var profiles by remember { mutableStateOf(profilesResult.getOrThrow()) }
+    var activeProfileId by remember { mutableStateOf(store.loadActiveProfileId(profiles)) }
     var showOnboarding by remember {
         mutableStateOf(store.shouldShowOnboarding(isFreshInstall, data.transactions.isEmpty()))
     }
@@ -346,7 +377,12 @@ private fun PawBudgetApp(
     var pendingImport by remember { mutableStateOf<TrackerData?>(null) }
     var selectedPendingIds by remember { mutableStateOf(setOf<String>()) }
     var selectedTodoIds by remember { mutableStateOf(setOf<String>()) }
-    var pendingBillingMoveUndo by remember { mutableStateOf<BillingMoveUndo?>(null) }
+    var pendingActionUndo by remember { mutableStateOf<PendingActionUndo?>(null) }
+    var pendingActionConfirmation by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var showProfileManager by remember { mutableStateOf(false) }
+    var showProfileSettings by remember { mutableStateOf(false) }
+    var profileSettingsId by remember { mutableStateOf(activeProfileId) }
+    var photoProfileId by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var showPdfExportDialog by remember { mutableStateOf(false) }
     var pdfExportStartMonth by remember { mutableStateOf(selectedMonth) }
@@ -359,6 +395,14 @@ private fun PawBudgetApp(
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf<UpdateDownloadProgress?>(null) }
     val coroutineScope = rememberCoroutineScope()
+    val activeProfile = profiles.first { it.id == activeProfileId }
+
+    LaunchedEffect(pendingActionUndo) {
+        if (pendingActionUndo != null) {
+            delay(5_000)
+            pendingActionUndo = null
+        }
+    }
 
     suspend fun checkForUpdates() {
         isCheckingUpdate = true
@@ -377,14 +421,105 @@ private fun PawBudgetApp(
 
     fun persist(next: TrackerData): Boolean {
         return try {
-            store.save(next)
+            val updatedProfiles = profiles.map { profile ->
+                if (profile.id == activeProfileId) {
+                    profile.copy(excludedAccounts = next.excludedAccounts.distinct().sorted())
+                } else {
+                    profile
+                }
+            }
+            store.saveProfileState(next, updatedProfiles, activeProfileId)
             data = next
+            profiles = updatedProfiles
             status = "All changes saved"
             true
         } catch (error: Exception) {
             status = error.message ?: "Could not save changes."
             false
         }
+    }
+
+    fun activateProfile(profileId: String) {
+        val selected = profiles.firstOrNull { it.id == profileId } ?: return
+        val nextData = data.copy(excludedAccounts = selected.excludedAccounts)
+        val updatedProfiles = profiles.map { profile ->
+            if (profile.id == profileId) {
+                profile.copy(excludedAccounts = selected.excludedAccounts.distinct().sorted())
+            } else {
+                profile
+            }
+        }
+        try {
+            store.saveProfileState(nextData, updatedProfiles, profileId)
+            data = nextData
+            profiles = updatedProfiles
+            activeProfileId = profileId
+            status = "All changes saved"
+        } catch (error: Exception) {
+            status = error.message ?: "Could not switch profiles."
+        }
+    }
+
+    fun saveProfileChanges(updatedProfiles: List<ExclusionProfile>, nextActiveProfileId: String = activeProfileId): Boolean {
+        val nextActive = updatedProfiles.firstOrNull { it.id == nextActiveProfileId } ?: return false
+        val nextData = data.copy(excludedAccounts = nextActive.excludedAccounts)
+        try {
+            store.saveProfileState(nextData, updatedProfiles, nextActiveProfileId)
+            profiles = updatedProfiles
+            data = nextData
+            activeProfileId = nextActiveProfileId
+            status = "All changes saved"
+            return true
+        } catch (error: Exception) {
+            status = error.message ?: "Could not save profile settings."
+            return false
+        }
+    }
+
+    fun createProfile(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            status = "Enter a name for the profile."
+            return false
+        }
+        if (profiles.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            status = "A profile with that name already exists."
+            return false
+        }
+        val profile = ExclusionProfile(
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
+            excludedAccounts = data.excludedAccounts.distinct().sorted(),
+        )
+        return saveProfileChanges(profiles + profile, profile.id)
+    }
+
+    fun deleteProfile(profileId: String) {
+        if (profiles.size <= 1) {
+            status = "At least one profile must remain."
+            return
+        }
+        val target = profiles.firstOrNull { it.id == profileId } ?: return
+        val updatedProfiles = profiles.filterNot { it.id == profileId }
+        val nextActive = if (profileId == activeProfileId) updatedProfiles.first() else activeProfile
+        if (saveProfileChanges(updatedProfiles, nextActive.id)) {
+            target.photoPath?.let { File(it).delete() }
+        }
+    }
+
+    fun undoPendingAction(undo: PendingActionUndo) {
+        val restored = data.transactions.map { transaction ->
+            val previous = undo.previousTransactions[transaction.id] ?: return@map transaction
+            when {
+                undo.paidStatusApplied != null && transaction.isPaid == undo.paidStatusApplied ->
+                    transaction.copy(isPaid = previous.isPaid)
+                undo.billingPeriodApplied != null &&
+                    transaction.billingPeriodStart == undo.billingPeriodApplied ->
+                    transaction.copy(billingPeriodStart = previous.billingPeriodStart)
+                else -> transaction
+            }
+        }
+        if (persist(data.copy(transactions = restored))) pendingActionUndo = null
     }
 
     fun finishOnboarding() {
@@ -405,25 +540,14 @@ private fun PawBudgetApp(
             paymentTypeFilter = null
             selectedPendingIds = emptySet()
             selectedTodoIds = emptySet()
-            pendingBillingMoveUndo = null
+            pendingActionUndo = null
+            profiles = listOf(ExclusionProfile("default", "Default", emptyList()))
+            activeProfileId = "default"
             page = Page.Overview
             showOnboarding = true
             status = "All data deleted."
         } catch (error: Exception) {
             status = error.message ?: "Could not delete the saved PawBudget data."
-        }
-    }
-
-    fun undoBillingMove(undo: BillingMoveUndo) {
-        val ids = undo.previousPeriods.keys
-        if (persist(data.copy(transactions = data.transactions.map { transaction ->
-                if (transaction.id in ids && transaction.billingPeriodStart == undo.targetPeriod) {
-                    transaction.copy(billingPeriodStart = undo.previousPeriods[transaction.id])
-                } else {
-                    transaction
-                }
-            }))) {
-            pendingBillingMoveUndo = null
         }
     }
 
@@ -495,6 +619,32 @@ private fun PawBudgetApp(
                 showImportConfirmation = true
             }.onFailure {
                 status = "Could not import backup: ${it.message}"
+            }
+        }
+    }
+    val profilePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val profileId = photoProfileId
+        photoProfileId = null
+        if (uri != null && profileId != null && profiles.any { it.id == profileId }) {
+            val destination = File(context.filesDir, "profile-$profileId-${UUID.randomUUID()}.image")
+            runCatching {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: error("Android could not read the selected photo.")
+                input.use { source -> destination.outputStream().use(source::copyTo) }
+                decodeProfilePhoto(destination.absolutePath)
+                destination.absolutePath
+            }.onSuccess { path ->
+                val previousPath = profiles.firstOrNull { it.id == profileId }?.photoPath
+                if (saveProfileChanges(profiles.map { profile ->
+                    if (profile.id == profileId) profile.copy(photoPath = path) else profile
+                })) {
+                    previousPath?.let { File(it).delete() }
+                } else {
+                    File(path).delete()
+                }
+            }.onFailure { error ->
+                destination.delete()
+                status = "Could not save profile photo: ${error.message}"
             }
         }
     }
@@ -652,7 +802,9 @@ private fun PawBudgetApp(
             ) { visiblePage ->
                 when (visiblePage) {
             Page.Overview -> OverviewPage(
-                data, visiblePeriodTransactions, selectedMonth,
+                data, visiblePeriodTransactions, statementPeriodTransactions, selectedMonth,
+                profile = activeProfile,
+                onOpenProfiles = { showProfileManager = true },
                 onEditExcludedAccounts = { budgetAccountDialog = true },
                 onPaidTotals = { accountTotalsPaymentType = "paid" },
                 onCreditTotals = { accountTotalsPaymentType = "credit" },
@@ -662,6 +814,12 @@ private fun PawBudgetApp(
             )
             Page.Transactions -> TransactionsPage(
                 visiblePeriodTransactions, filter,
+                hiddenExcludedCount = periodTransactions.count { transaction ->
+                    transaction.account in data.excludedAccounts &&
+                        (filter?.matches?.invoke(transaction) ?: true) &&
+                        (paymentTypeFilter == null || transaction.paymentType == paymentTypeFilter)
+                },
+                isDarkTheme = isDarkTheme,
                 paymentTypeFilter = paymentTypeFilter,
                 onPaymentTypeFilter = { paymentTypeFilter = it },
                 onClearFilter = { filter = null },
@@ -671,6 +829,7 @@ private fun PawBudgetApp(
             Page.Pending -> PendingPage(
                 statementPeriodTransactions,
                 selectedPendingIds,
+                isDarkTheme = isDarkTheme,
                 onSelect = { id, selected ->
                     if (!selected) {
                         selectedPendingIds = selectedPendingIds - id
@@ -788,38 +947,55 @@ private fun PawBudgetApp(
                     secondaryInfo = null,
                     primaryAction = if (selectionIsPaid) "Mark unpaid" else "Mark paid",
                     onPrimaryAction = {
+                        val selected = selectedPendingTransactions.toList()
                         val markPaid = !selectionIsPaid
-                        val ids = selectedPendingTransactions.map { it.id }.toSet()
-                        if (persist(data.copy(transactions = data.transactions.map {
-                                if (it.id in ids) it.copy(isPaid = markPaid) else it
-                            }))) selectedPendingIds = emptySet()
+                        pendingActionConfirmation =
+                            (if (markPaid) "Mark selected payments as paid?" else "Mark selected payments as unpaid?") to {
+                                val ids = selected.map { it.id }.toSet()
+                                val previous = selected.associateBy { it.id }
+                                if (persist(data.copy(transactions = data.transactions.map {
+                                        if (it.id in ids) it.copy(isPaid = markPaid) else it
+                                    }))) {
+                                    pendingActionUndo = PendingActionUndo(
+                                        previousTransactions = previous,
+                                        paidStatusApplied = markPaid,
+                                    )
+                                    selectedPendingIds = emptySet()
+                                }
+                            }
                     },
                     secondaryAction = if (selectionIsPaid) null else "Next billing",
                     onSecondaryAction = if (selectionIsPaid) null else {
                         {
-                            val targetPeriod = periodStartLabel(selectedMonth.plusMonths(1), data.cycleStartDay)
-                            val moving = selectedPendingTransactions.filterNot { it.isPaid }
-                            val undo = BillingMoveUndo(
-                                previousPeriods = moving.associate { it.id to it.billingPeriodStart },
-                                targetPeriod = targetPeriod,
-                            )
-                            if (moving.isNotEmpty() && persist(data.copy(transactions = data.transactions.map {
-                                    if (it.id in undo.previousPeriods) it.copy(billingPeriodStart = targetPeriod) else it
-                                }))) {
-                                pendingBillingMoveUndo = undo
-                                selectedPendingIds = emptySet()
+                            val moving = selectedPendingTransactions.filterNot { it.isPaid }.toList()
+                            pendingActionConfirmation = "Move selected payments to the next billing cycle?" to {
+                                val targetPeriod = periodStartLabel(selectedMonth.plusMonths(1), data.cycleStartDay)
+                                val previous = moving.associateBy { it.id }
+                                if (moving.isNotEmpty() && persist(data.copy(transactions = data.transactions.map {
+                                        if (it.id in previous) it.copy(billingPeriodStart = targetPeriod) else it
+                                    }))) {
+                                    pendingActionUndo = PendingActionUndo(
+                                        previousTransactions = previous,
+                                        billingPeriodApplied = targetPeriod,
+                                    )
+                                    selectedPendingIds = emptySet()
+                                }
                             }
                         }
                     },
                     onClearSelection = { selectedPendingIds = emptySet() },
-                    onUndoMove = pendingBillingMoveUndo?.let { undo -> { undoBillingMove(undo) } },
+                    onUndoMove = null,
                 )
             }
-            if (page == Page.Pending && selectedPendingTransactions.isEmpty() && pendingBillingMoveUndo != null) {
-                UndoMoveButton(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp),
-                    onClick = { pendingBillingMoveUndo?.let(::undoBillingMove) },
-                )
+            if (page == Page.Pending && pendingActionUndo != null) {
+                ExtendedFloatingActionButton(
+                    onClick = { pendingActionUndo?.let(::undoPendingAction) },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 92.dp),
+                    containerColor = colors.primary.copy(alpha = 0.85f),
+                    contentColor = colors.onPrimary,
+                ) {
+                    Text("Undo Changes")
+                }
             }
             if (page == Page.Todo && selectedTodos.isNotEmpty()) {
                 val remainingBudget = budgetRemaining(
@@ -850,30 +1026,44 @@ private fun PawBudgetApp(
                 val navigationShape = RoundedCornerShape(50)
                 Box(
                     modifier = Modifier.align(Alignment.BottomCenter)
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 24.dp)
                         .fillMaxWidth()
-                        .height(72.dp)
-                        .background(colors.surface.copy(alpha = 0.85f), navigationShape)
-                        .border(
-                            BorderStroke(1.dp, colors.outline.copy(alpha = 0.24f)),
-                            navigationShape,
+                        .height(148.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    if (isDarkTheme) Color.Black else Color.White,
+                                ),
+                            ),
                         ),
                 ) {
-                    Row(
-                        Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 24.dp)
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .background(colors.surface.copy(alpha = 0.85f), navigationShape)
+                            .border(
+                                BorderStroke(1.dp, colors.outline.copy(alpha = 0.24f)),
+                                navigationShape,
+                            ),
                     ) {
-                        listOf(Page.Overview, Page.Transactions, Page.Pending, Page.Budgets, Page.Todo).forEach { item ->
-                            FloatingNavigationItem(
-                                item = item,
-                                selected = page == item,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    page = item
-                                    if (item != Page.Transactions) filter = null
-                                },
-                            )
+                        Row(
+                            Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(Page.Overview, Page.Transactions, Page.Pending, Page.Budgets, Page.Todo).forEach { item ->
+                                FloatingNavigationItem(
+                                    item = item,
+                                    selected = page == item,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        page = item
+                                        if (item != Page.Transactions) filter = null
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -948,6 +1138,60 @@ private fun PawBudgetApp(
         )
     }
 
+    if (showProfileManager) {
+        ProfileManagerDialog(
+            profiles = profiles,
+            activeProfileId = activeProfileId,
+            onSelect = { profileId ->
+                activateProfile(profileId)
+                showProfileManager = false
+            },
+            onCreate = ::createProfile,
+            onOpenSettings = {
+                profileSettingsId = activeProfileId
+                showProfileManager = false
+                showProfileSettings = true
+            },
+            onDismiss = { showProfileManager = false },
+        )
+    }
+
+    val profileToEdit = profiles.firstOrNull { it.id == profileSettingsId }
+    if (showProfileSettings && profileToEdit != null) {
+        ProfileSettingsDialog(
+            profile = profileToEdit,
+            status = status,
+            canDelete = profiles.size > 1,
+            onRename = { name ->
+                val trimmed = name.trim()
+                if (trimmed.isEmpty()) {
+                    status = "Enter a name for the profile."
+                } else if (profiles.any { it.id != profileToEdit.id && it.name.equals(trimmed, ignoreCase = true) }) {
+                    status = "A profile with that name already exists."
+                } else if (saveProfileChanges(profiles.map {
+                        if (it.id == profileToEdit.id) it.copy(name = trimmed) else it
+                    })) {
+                    status = "Profile name saved."
+                }
+            },
+            onPhoto = {
+                photoProfileId = profileToEdit.id
+                profilePhotoLauncher.launch(arrayOf("image/*"))
+            },
+            onDelete = {
+                confirmation = "Delete the ${profileToEdit.name} profile?" to {
+                    deleteProfile(profileToEdit.id)
+                    showProfileSettings = false
+                    showProfileManager = true
+                }
+            },
+            onDismiss = {
+                showProfileSettings = false
+                showProfileManager = true
+            },
+        )
+    }
+
     confirmation?.let { (message, confirmAction) ->
         AlertDialog(
             onDismissRequest = { confirmation = null },
@@ -959,12 +1203,44 @@ private fun PawBudgetApp(
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
         )
     }
+    pendingActionConfirmation?.let { (message, confirmAction) ->
+        AlertDialog(
+            onDismissRequest = { pendingActionConfirmation = null },
+            title = { Text("Confirm payment changes") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingActionConfirmation = null
+                    confirmAction()
+                }) { Text("Confirm") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingActionConfirmation = null }) { Text("Cancel") }
+            },
+        )
+    }
 
     if (transactionDialog) {
         TransactionEditor(
             initial = editedTransaction,
             categories = data.categories,
             accounts = data.accounts,
+            onAddCategory = { value ->
+                val category = value.trim()
+                if (category.isBlank() || data.categories.any { it.equals(category, ignoreCase = true) }) {
+                    false
+                } else {
+                    persist(data.copy(categories = (data.categories + category).sortedBy { it.lowercase(Locale.ROOT) }))
+                }
+            },
+            onAddAccount = { value ->
+                val account = value.trim()
+                if (account.isBlank() || data.accounts.any { it.equals(account, ignoreCase = true) }) {
+                    false
+                } else {
+                    persist(data.copy(accounts = (data.accounts + account).sortedBy { it.lowercase(Locale.ROOT) }))
+                }
+            },
             defaultDate = LocalDate.now().takeIf {
                 it >= cycleStartDate(selectedMonth, data.cycleStartDay) &&
                     it <= periodEnd(selectedMonth, data.cycleStartDay)
@@ -1084,7 +1360,7 @@ private fun PawBudgetApp(
                 TextButton(onClick = {
                     pendingImport?.let { imported ->
                         if (persist(imported)) {
-                            pendingBillingMoveUndo = null
+                            pendingActionUndo = null
                             selectedMonth = cycleMonth(LocalDate.now(), imported.cycleStartDay)
                             filter = null
                             selectedPendingIds = emptySet()
@@ -1364,10 +1640,265 @@ private fun OnboardingDialog(
 }
 
 @Composable
+private fun ProfileAvatar(
+    profile: ExclusionProfile,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 42.dp,
+    selected: Boolean = false,
+) {
+    val photo = remember(profile.photoPath) {
+        profile.photoPath?.let(::decodeProfilePhoto)?.asImageBitmap()
+    }
+    Box(
+        modifier.size(size)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .border(
+                if (selected) 3.dp else 1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (photo != null) {
+            Image(
+                bitmap = photo,
+                contentDescription = "${profile.name} profile photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                profile.name.firstOrNull()?.uppercase(Locale.ROOT) ?: "?",
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileManagerDialog(
+    profiles: List<ExclusionProfile>,
+    activeProfileId: String,
+    onSelect: (String) -> Unit,
+    onCreate: (String) -> Boolean,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showCreateProfile by remember { mutableStateOf(false) }
+    var newProfileName by remember { mutableStateOf("") }
+    var createProfileError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Select Profile")
+                IconButton(onClick = onOpenSettings) {
+                    Icon(Icons.Default.Settings, contentDescription = "Profile settings")
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                val rowCount = (profiles.size + 1 + 2) / 3
+                repeat(rowCount) { rowIndex ->
+                    val rowProfiles = profiles.drop(rowIndex * 3).take(3)
+                    val showAddProfile = rowIndex == rowCount - 1 && rowProfiles.size < 3
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        rowProfiles.forEach { profile ->
+                            Column(
+                                Modifier.width(88.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(interactionSource = null, indication = null) { onSelect(profile.id) }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ProfileAvatar(
+                                    profile,
+                                    size = 72.dp,
+                                    selected = profile.id == activeProfileId,
+                                )
+                                Text(
+                                    profile.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (profile.id == activeProfileId) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (showAddProfile) {
+                            Column(
+                                Modifier.width(88.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                    ) {
+                                        newProfileName = ""
+                                        createProfileError = null
+                                        showCreateProfile = true
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(36.dp))
+                                }
+                                Text("New Profile", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = {},
+    )
+    if (showCreateProfile) {
+        AlertDialog(
+            onDismissRequest = { showCreateProfile = false },
+            title = { Text("New Profile") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newProfileName,
+                        onValueChange = { newProfileName = it.take(50) },
+                        label = { Text("Profile name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    createProfileError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newProfileName.isNotBlank(),
+                    onClick = {
+                        if (onCreate(newProfileName)) {
+                            showCreateProfile = false
+                            onDismiss()
+                        } else {
+                            createProfileError = "Could not create profile. Check the name and try again."
+                        }
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateProfile = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProfileSettingsDialog(
+    profile: ExclusionProfile,
+    status: String,
+    canDelete: Boolean,
+    onRename: (String) -> Unit,
+    onPhoto: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var editedName by remember(profile.id, profile.name) { mutableStateOf(profile.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Profile settings") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ProfileAvatar(profile, size = 96.dp)
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it.take(50) },
+                    label = { Text("Profile name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(onClick = onPhoto, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (profile.photoPath == null) "Choose photo" else "Change photo")
+                }
+                OutlinedButton(
+                    onClick = onDelete,
+                    enabled = canDelete,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color(0xFFB3261E),
+                    ),
+                ) { Text("Delete profile") }
+                HorizontalDivider()
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Excluded accounts", fontWeight = FontWeight.SemiBold)
+                    if (profile.excludedAccounts.isEmpty()) {
+                        Text(
+                            "No excluded accounts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        profile.excludedAccounts.forEach { account ->
+                            Text(account, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (status != "All changes saved" && status != "Profile name saved.") {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onRename(editedName) },
+                enabled = editedName.isNotBlank() && editedName != profile.name,
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
+}
+
+@Composable
 private fun OverviewPage(
     data: TrackerData,
     transactions: List<Transaction>,
+    statementTransactions: List<Transaction>,
     month: YearMonth,
+    profile: ExclusionProfile,
+    onOpenProfiles: () -> Unit,
     onEditExcludedAccounts: () -> Unit,
     onPaidTotals: () -> Unit,
     onCreditTotals: () -> Unit,
@@ -1386,9 +1917,17 @@ private fun OverviewPage(
     val totalUsedAmount = totalUsed(transactions, data.excludedAccounts.toSet())
     val paid = transactions.filter { it.paymentType == "paid" }.sumOf { it.amount }
     val credit = transactions.filter { it.paymentType == "credit" }.sumOf { it.amount }
+    val previousUnbilledCredit = previousUnbilledCreditAmount(
+        statementTransactions,
+        month,
+        data.cycleStartDay,
+        data.excludedAccounts.toSet(),
+    )
     val budgets = data.budgets.filter { it.periodStart == periodStartLabel(month, data.cycleStartDay) }
     val budgetTotal = budgets.sumOf { it.amount }
-    val remaining = budgetRemaining(budgetTotal, transactions, data.excludedAccounts.toSet())
+    val remaining = budgetRemainingExcludingUnpaidCredit(budgetTotal, transactions, data.excludedAccounts.toSet())
+    val pendingIncludedRemaining = budgetRemaining(budgetTotal, transactions, data.excludedAccounts.toSet())
+    val pendingCredit = unpaidCreditAmount(transactions, data.excludedAccounts.toSet())
     val categoryTotals = transactions.groupBy { it.category }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
         .toList().sortedByDescending { it.second }
     val accountTotals = transactions.groupBy { it.account }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
@@ -1402,7 +1941,23 @@ private fun OverviewPage(
         item {
             Column(Modifier.padding(bottom = 4.dp)) {
                 Text("YOUR MONEY, IN FOCUS", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold)
-                Text("Monthly overview", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Monthly overview",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                    )
+                    ProfileAvatar(profile, Modifier.padding(start = 8.dp).clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = onOpenProfiles,
+                    ))
+                }
                 Text("A clear picture of where your money went this billing period.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -1412,7 +1967,7 @@ private fun OverviewPage(
                     SummaryCard(
                         "Budget remaining",
                         money(remaining),
-                        "${money(budgetTotal)} total budget",
+                        "${money(pendingIncludedRemaining)} (Pending Included)\n${money(budgetTotal)} Total budget",
                         colors.primary,
                         colors.onPrimary,
                         Modifier.weight(1f),
@@ -1442,7 +1997,12 @@ private fun OverviewPage(
                     SummaryCard(
                         "Credit used",
                         money(credit),
-                        "Charged to your credit accounts",
+                        buildString {
+                            if (previousUnbilledCredit > 0) {
+                                append("+ ${money(previousUnbilledCredit)} from Previous Unbilled. ")
+                            }
+                            append("Charged to your credit accounts.")
+                        },
                         colors.primary,
                         colors.onTertiary,
                         Modifier.weight(1f),
@@ -1742,7 +2302,15 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                 request.data.cycleStartDay,
             ).filterNot { it.account in request.excludedAccounts }
                 .sortedWith(compareBy<Transaction> { it.date }.thenBy { it.createdAt })
+            val periodStart = periodStartLabel(month, request.data.cycleStartDay)
+            val budgets = request.data.budgets.filter { it.periodStart == periodStart }
+            val previousMonthSpending = transactionsFromPreviousPeriod(
+                transactions,
+                month,
+                request.data.cycleStartDay,
+            ).sumOf { it.amount }
             var transactionIndex = 0
+            var budgetIndex = 0
             var continuation = false
             do {
                 pageNumber += 1
@@ -1765,6 +2333,8 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                     textSize = 15f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 }
+                val rightHeading = Paint(heading).apply { textAlign = Paint.Align.RIGHT }
+                val rightSmall = Paint(small).apply { textAlign = Paint.Align.RIGHT }
                 val subheading = Paint(regular).apply {
                     textSize = 11f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -1774,76 +2344,102 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                 }
 
                 canvas.drawText("PawBudget", 40f, 34f, heading)
-                val cycleLabel = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", PhilippinesLocale))
                 canvas.drawText(
-                    if (continuation) "$cycleLabel · continued" else cycleLabel,
-                    40f,
-                    51f,
-                    subheading,
+                    month.format(DateTimeFormatter.ofPattern("MMMM yyyy", PhilippinesLocale)) +
+                        if (continuation) " · continued" else "",
+                    555f,
+                    34f,
+                    rightHeading,
                 )
                 canvas.drawText(
                     "${cycleStartDate(month, request.data.cycleStartDay).format(DateFormat)} – " +
                         periodEnd(month, request.data.cycleStartDay).format(DateFormat),
-                    40f,
-                    65f,
-                    small,
+                    555f,
+                    51f,
+                    rightSmall,
                 )
-                canvas.drawLine(40f, 77f, 555f, 77f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                canvas.drawLine(40f, 65f, 555f, 65f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = line
                     strokeWidth = 1f
                 })
 
-                var y = 94f
+                var y = 82f
                 if (!continuation) {
                     val credit = transactions.filter { it.paymentType == "credit" }
-                    val periodStart = periodStartLabel(month, request.data.cycleStartDay)
                     val metrics = listOf(
-                        "Total Budget" to request.data.budgets
-                            .filter { it.periodStart == periodStart }
-                            .sumOf { it.amount },
-                        "Total Spending" to transactions.sumOf { it.amount },
-                        "Paid directly" to transactions.filter { it.paymentType != "credit" }.sumOf { it.amount },
-                        "Paid by Credit" to credit.sumOf { it.amount },
+                        Triple("Total Budget", budgets.sumOf { it.amount }, null),
+                        Triple(
+                            "Total Spending",
+                            transactions.sumOf { it.amount },
+                            previousMonthSpending.takeIf { it > 0.0 }?.let { "${money(it)} from previous month" },
+                        ),
+                        Triple("Paid directly", transactions.filter { it.paymentType != "credit" }.sumOf { it.amount }, null),
+                        Triple("Paid by Credit", credit.sumOf { it.amount }, null),
                     )
                     canvas.drawText("Summary", 40f, y, subheading)
-                    y += 12f
+                    y += 10f
                     val cellWidth = 250f
-                    metrics.forEachIndexed { index, (label, amount) ->
+                    metrics.forEachIndexed { index, (label, amount, note) ->
                         val column = index % 2
                         val row = index / 2
                         val left = 40f + column * 265f
-                        val top = y + row * 34f
+                        val top = y + row * 47f
                         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = AndroidColor.rgb(241, 242, 243)
                         }
-                        canvas.drawRoundRect(left, top, left + cellWidth, top + 30f, 6f, 6f, fill)
-                        canvas.drawText(label, left + 10f, top + 12f, small)
+                        canvas.drawRoundRect(left, top, left + cellWidth, top + 42f, 6f, 6f, fill)
+                        canvas.drawText(label, left + 10f, top + 11f, small)
                         canvas.drawText(money(amount), left + 10f, top + 25f, subheading)
+                        note?.let {
+                            val notePaint = Paint(small).apply { textSize = 7.5f }
+                            canvas.drawText(fitPdfText(it, notePaint, cellWidth - 20f), left + 10f, top + 37f, notePaint)
+                        }
                     }
-                    y += 72f
-                } else {
-                    y += 8f
+                    y += 112f
                 }
 
-                canvas.drawText("Transactions", 40f, y, subheading)
-                y += 18f
-                canvas.drawText("Date", 40f, y, small)
-                canvas.drawText("Description", 125f, y, small)
-                canvas.drawText("Amount", 555f, y, amountPaint.apply { color = muted })
-                y += 8f
-                canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = line
-                    strokeWidth = 0.8f
-                })
-                y += 5f
+                if (transactionIndex < transactions.size || !continuation) {
+                    canvas.drawText("Transactions", 40f, y, subheading)
+                    y += 18f
+                    canvas.drawText("Date", 40f, y, small)
+                    canvas.drawText("Description", 125f, y, small)
+                    canvas.drawText("Amount", 555f, y, amountPaint.apply { color = muted })
+                    y += 8f
+                    canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = line
+                        strokeWidth = 0.8f
+                    })
+                    y += 5f
 
-                if (transactions.isEmpty() && !continuation) {
-                    canvas.drawText("No transactions in this billing cycle.", 40f, y + 18f, small)
-                } else {
-                    while (transactionIndex < transactions.size && y + 28f <= 790f) {
+                    if (transactions.isEmpty() && !continuation) {
+                        canvas.drawText("No transactions in this billing cycle.", 40f, y + 18f, small)
+                        y += 24f
+                    }
+                    while (transactionIndex < transactions.size && y + 28f <= 710f) {
                         val transaction = transactions[transactionIndex]
+                        val fromPreviousMonth =
+                            transactionPeriodStart(transaction, request.data.cycleStartDay) != periodStart
                         canvas.drawText(displayDate(transaction.date), 40f, y + 11f, small)
-                        canvas.drawText(fitPdfText(transaction.description, regular, 300f), 125f, y + 11f, regular)
+                        val previousMonthTag = "(from previous month)"
+                        val tagPaint = Paint(small).apply {
+                            textSize = 8.5f
+                            color = muted
+                        }
+                        val tagWidth = if (fromPreviousMonth) tagPaint.measureText(previousMonthTag) + 4f else 0f
+                        val description = fitPdfText(
+                            transaction.description,
+                            regular,
+                            300f - tagWidth,
+                        )
+                        canvas.drawText(description, 125f, y + 11f, regular)
+                        if (fromPreviousMonth) {
+                            canvas.drawText(
+                                previousMonthTag,
+                                129f + regular.measureText(description),
+                                y + 11f,
+                                tagPaint,
+                            )
+                        }
                         canvas.drawText(money(transaction.amount), 555f, y + 11f, amountPaint.apply { color = ink })
                         val paymentStatus = if (transaction.paymentType == "credit") {
                             if (transaction.isPaid) "Credit · Paid" else "Credit · Pending"
@@ -1861,10 +2457,31 @@ private fun createBillingCyclesPdf(request: PdfExportRequest): ByteArray {
                         transactionIndex += 1
                     }
                 }
+
+                if (transactionIndex == transactions.size && (budgets.isNotEmpty() || !continuation)) {
+                    y += 10f
+                    canvas.drawText(if (budgetIndex == 0) "Budgets" else "Budgets · continued", 40f, y, subheading)
+                    y += 17f
+                    if (budgets.isEmpty() && !continuation) {
+                        canvas.drawText("No budgets for this billing cycle.", 40f, y + 10f, small)
+                    }
+                    while (budgetIndex < budgets.size && y + 20f <= 790f) {
+                        val budget = budgets[budgetIndex]
+                        canvas.drawText(fitPdfText(budget.person, regular, 405f), 40f, y + 11f, regular)
+                        canvas.drawText(money(budget.amount), 555f, y + 11f, amountPaint.apply { color = ink })
+                        y += 18f
+                        canvas.drawLine(40f, y, 555f, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = line
+                            strokeWidth = 0.5f
+                        })
+                        y += 4f
+                        budgetIndex += 1
+                    }
+                }
                 canvas.drawText("PawBudget · Page $pageNumber", 40f, 820f, small)
                 document.finishPage(page)
                 continuation = true
-            } while (transactionIndex < transactions.size)
+            } while (transactionIndex < transactions.size || budgetIndex < budgets.size)
             month = month.plusMonths(1)
         }
         document.writeTo(output)
@@ -1984,6 +2601,8 @@ private fun ChartBar(name: String, amount: Double, maximum: Double, color: Color
 private fun TransactionsPage(
     transactions: List<Transaction>,
     filter: TransactionFilter?,
+    hiddenExcludedCount: Int,
+    isDarkTheme: Boolean,
     paymentTypeFilter: String?,
     onPaymentTypeFilter: (String?) -> Unit,
     onClearFilter: () -> Unit,
@@ -2051,14 +2670,33 @@ private fun TransactionsPage(
             }
         }
         items(visible, key = { it.id }) { transaction ->
-            TransactionCard(transaction) { onEdit(transaction) }
+            TransactionCard(transaction, isDarkTheme) { onEdit(transaction) }
+        }
+        if (hiddenExcludedCount > 0) {
+            item {
+                Text(
+                    "$hiddenExcludedCount transaction${if (hiddenExcludedCount == 1) "" else "s"} hidden because the account is excluded.",
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun TransactionCard(transaction: Transaction, onClick: () -> Unit) {
-    CardBlock(modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onClick)) {
+private fun TransactionCard(transaction: Transaction, isDarkTheme: Boolean, onClick: () -> Unit) {
+    val unpaidCredit = transaction.paymentType == "credit" && !transaction.isPaid
+    CardBlock(
+        background = if (unpaidCredit) {
+            if (isDarkTheme) Color(0xFF382326) else Color(0xFFFFF2F1)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onClick),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(transaction.description, fontWeight = FontWeight.SemiBold)
@@ -2079,6 +2717,7 @@ private fun TransactionCard(transaction: Transaction, onClick: () -> Unit) {
 private fun PendingPage(
     transactions: List<Transaction>,
     selectedIds: Set<String>,
+    isDarkTheme: Boolean,
     onSelect: (String, Boolean) -> Unit,
     onEdit: (Transaction) -> Unit,
     modifier: Modifier = Modifier,
@@ -2112,19 +2751,29 @@ private fun PendingPage(
         }
         if (unpaid.isEmpty()) item { EmptyMessage("No pending credit payments for this billing period.") }
         items(unpaid, key = { "unpaid-${it.id}" }) { item ->
-            CreditPaymentCard(item, selectedIds.contains(item.id), { onSelect(item.id, it) }) { onEdit(item) }
+            CreditPaymentCard(item, selectedIds.contains(item.id), isDarkTheme, { onSelect(item.id, it) }) { onEdit(item) }
         }
         if (paid.isNotEmpty()) item { SectionTitle("Paid credit transactions") }
         items(paid, key = { "paid-${it.id}" }) { item ->
-            CreditPaymentCard(item, selectedIds.contains(item.id), { onSelect(item.id, it) }) { onEdit(item) }
+            CreditPaymentCard(item, selectedIds.contains(item.id), isDarkTheme, { onSelect(item.id, it) }) { onEdit(item) }
         }
     }
 }
 
 @Composable
-private fun CreditPaymentCard(item: Transaction, selected: Boolean, onSelect: (Boolean) -> Unit, onClick: () -> Unit) {
+private fun CreditPaymentCard(
+    item: Transaction,
+    selected: Boolean,
+    isDarkTheme: Boolean,
+    onSelect: (Boolean) -> Unit,
+    onClick: () -> Unit,
+) {
     CardBlock(
-        background = if (item.isPaid) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        background = when {
+            item.isPaid -> MaterialTheme.colorScheme.surface
+            isDarkTheme -> Color(0xFF382326)
+            else -> Color(0xFFFFF2F1)
+        },
         contentPadding = 10.dp,
         spacing = 2.dp,
         modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onClick),
@@ -2268,9 +2917,9 @@ private fun SettingsPage(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onCycleDay: (Int) -> Unit,
     onAddCategory: (String) -> Unit,
-    onRemoveCategory: (String) -> Unit,
+    onRemoveCategory: (String) -> Boolean,
     onAddAccount: (String) -> Unit,
-    onRemoveAccount: (String) -> Unit,
+    onRemoveAccount: (String) -> Boolean,
     onExport: () -> Unit,
     onExportPdf: () -> Unit,
     onShare: () -> Unit,
@@ -2503,27 +3152,91 @@ private fun SettingsListCard(
     input: String,
     onInput: (String) -> Unit,
     onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    onRemove: (String) -> Boolean,
     afterAdd: () -> Unit,
 ) {
+    var isEditing by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<String?>(null) }
+    var removalError by remember { mutableStateOf<String?>(null) }
     CardBlock {
-        SectionTitle(title)
-        val itemLabel = if (title == "Categories") "Category" else "Account"
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(input, onInput, modifier = Modifier.weight(1f), label = { Text("Add $itemLabel") }, singleLine = true)
-            IconButton(onClick = { onAdd(input); afterAdd() }, enabled = input.isNotBlank()) {
-                Icon(Icons.Default.Add, "Add $itemLabel")
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionTitle(title, modifier = Modifier.weight(1f))
+            TextButton(onClick = { isEditing = !isEditing }) {
+                Text(if (isEditing) "Done" else "Edit $title")
             }
         }
-        if (values.isEmpty()) Text("No ${title.lowercase()} yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        values.forEach { item ->
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(item, Modifier.weight(1f))
-                IconButton(onClick = { onRemove(item) }) {
-                    Icon(Icons.Default.Delete, "Remove $item", tint = MaterialTheme.colorScheme.error)
+        if (isEditing) {
+            val itemLabel = if (title == "Categories") "Category" else "Account"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    input,
+                    onInput,
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Add $itemLabel") },
+                    singleLine = true,
+                )
+                IconButton(onClick = { onAdd(input); afterAdd() }, enabled = input.isNotBlank()) {
+                    Icon(Icons.Default.Add, "Add $itemLabel")
+                }
+            }
+            if (values.isEmpty()) {
+                Text(
+                    "No ${title.lowercase()} yet.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            values.forEach { item ->
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(item, Modifier.weight(1f))
+                    IconButton(onClick = {
+                        removalError = null
+                        pendingRemoval = item
+                    }) {
+                        Icon(Icons.Default.Delete, "Remove $item", tint = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
+    }
+    pendingRemoval?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text("Remove $item?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (title == "Categories") {
+                            "This removes the category from the list. Existing transactions will keep their saved category."
+                        } else {
+                            "This removes the account from the list. Existing transactions and profile exclusions will remain unchanged."
+                        },
+                    )
+                    removalError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (onRemove(item)) {
+                        pendingRemoval = null
+                        removalError = null
+                    } else {
+                        removalError = "Could not remove this item. Please try again."
+                    }
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoval = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -2533,6 +3246,8 @@ private fun TransactionEditor(
     initial: Transaction?,
     categories: List<String>,
     accounts: List<String>,
+    onAddCategory: (String) -> Boolean,
+    onAddAccount: (String) -> Boolean,
     defaultDate: String,
     onDismiss: () -> Unit,
     onSave: (String, String, Double, String, String, String) -> Unit,
@@ -2541,8 +3256,8 @@ private fun TransactionEditor(
     var description by remember(initial) { mutableStateOf(initial?.description.orEmpty()) }
     var date by remember(initial) { mutableStateOf(initial?.date ?: defaultDate) }
     var amountText by remember(initial) { mutableStateOf(initial?.amount?.toString().orEmpty()) }
-    var category by remember(initial, categories) { mutableStateOf(initial?.category ?: categories.firstOrNull().orEmpty()) }
-    var account by remember(initial, accounts) { mutableStateOf(initial?.account ?: accounts.firstOrNull().orEmpty()) }
+    var category by remember(initial) { mutableStateOf(initial?.category ?: categories.firstOrNull().orEmpty()) }
+    var account by remember(initial) { mutableStateOf(initial?.account ?: accounts.firstOrNull().orEmpty()) }
     var paymentType by remember(initial) { mutableStateOf(initial?.paymentType ?: "paid") }
     var error by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -2576,8 +3291,20 @@ private fun TransactionEditor(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                SelectionField("Category", category, categories, { category = it })
-                SelectionField("Account Used", account, accounts, { account = it })
+                SelectionField(
+                    "Category",
+                    category,
+                    categories,
+                    onSelect = { category = it },
+                    onAddNew = onAddCategory,
+                )
+                SelectionField(
+                    "Account Used",
+                    account,
+                    accounts,
+                    onSelect = { account = it },
+                    onAddNew = onAddAccount,
+                )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Payment Type")
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2725,8 +3452,17 @@ private fun TodoEditor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectionField(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) {
+private fun SelectionField(
+    label: String,
+    selected: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    onAddNew: (String) -> Boolean,
+) {
     var expanded by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var newOption by remember(label) { mutableStateOf("") }
+    var addError by remember(label) { mutableStateOf<String?>(null) }
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { expanded = it },
@@ -2738,13 +3474,63 @@ private fun SelectionField(label: String, selected: String, options: List<String
             readOnly = true,
             modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            enabled = options.isNotEmpty(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { option ->
                 DropdownMenuItem(text = { Text(option) }, onClick = { onSelect(option); expanded = false })
             }
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Add New $label", modifier = Modifier.padding(start = 8.dp))
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    newOption = ""
+                    addError = null
+                    showAddDialog = true
+                },
+            )
         }
+    }
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Add New $label") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newOption,
+                        onValueChange = { newOption = it.take(50) },
+                        label = { Text(label) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    addError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newOption.isNotBlank(),
+                    onClick = {
+                        val trimmed = newOption.trim()
+                        if (onAddNew(trimmed)) {
+                            onSelect(trimmed)
+                            showAddDialog = false
+                        } else {
+                            addError = "Could not add this $label. It may already exist."
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

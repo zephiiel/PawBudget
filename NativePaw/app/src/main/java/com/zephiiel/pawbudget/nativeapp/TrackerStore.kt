@@ -1,7 +1,15 @@
 package com.zephiiel.pawbudget.nativeapp
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
+
+data class ExclusionProfile(
+    val id: String,
+    val name: String,
+    val excludedAccounts: List<String>,
+    val photoPath: String? = null,
+)
 
 enum class AppThemeMode(val label: String) {
     Light("Light"),
@@ -30,9 +38,18 @@ class TrackerStore(context: Context) {
             categories = TrackerData.defaultCategories,
             accounts = emptyList(),
         )
+        val defaultProfile = ExclusionProfile("default", "Default", emptyList())
+        val profiles = JSONArray().put(
+            JSONObject()
+                .put("id", defaultProfile.id)
+                .put("name", defaultProfile.name)
+                .put("excludedAccounts", JSONArray()),
+        )
         check(
             preferences.edit()
                 .putString("tracker", emptyData.toJson().toString())
+                .putString("profiles", profiles.toString())
+                .putString("activeProfileId", defaultProfile.id)
                 .putBoolean("onboardingCompleted", false)
                 .commit(),
         ) {
@@ -64,6 +81,78 @@ class TrackerStore(context: Context) {
     fun save(data: TrackerData) {
         check(preferences.edit().putString("tracker", data.toJson().toString()).commit()) {
             "Could not save changes to this device."
+        }
+    }
+
+    fun loadProfiles(currentExclusions: List<String>): List<ExclusionProfile> {
+        val saved = preferences.getString("profiles", null)
+        if (saved == null) {
+            val initial = listOf(
+                ExclusionProfile(
+                    id = "default",
+                    name = "Default",
+                    excludedAccounts = currentExclusions.distinct().sorted(),
+                ),
+            )
+            saveProfileState(load(), initial, initial.single().id)
+            return initial
+        }
+        return try {
+            val array = JSONArray(saved)
+            require(array.length() > 0) { "At least one profile is required." }
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                val id = item.getString("id").takeIf(String::isNotBlank)
+                    ?: throw IllegalArgumentException("A profile is missing its ID.")
+                val name = item.getString("name").trim().takeIf(String::isNotEmpty)
+                    ?: throw IllegalArgumentException("A profile name cannot be empty.")
+                val exclusions = item.getJSONArray("excludedAccounts")
+                ExclusionProfile(
+                    id = id,
+                    name = name,
+                    excludedAccounts = List(exclusions.length()) { exclusions.getString(it) }.distinct().sorted(),
+                    photoPath = item.optString("photoPath").takeIf(String::isNotBlank),
+                )
+            }.also { profiles ->
+                require(profiles.map { it.id }.distinct().size == profiles.size) {
+                    "Profile IDs must be unique."
+                }
+            }
+        } catch (error: Exception) {
+            throw IllegalStateException("Could not read saved PawBudget profiles: ${error.message}", error)
+        }
+    }
+
+    fun loadActiveProfileId(profiles: List<ExclusionProfile>): String =
+        preferences.getString("activeProfileId", null)
+            ?.takeIf { id -> profiles.any { it.id == id } }
+            ?: profiles.first().id
+
+    fun saveProfileState(
+        data: TrackerData,
+        profiles: List<ExclusionProfile>,
+        activeProfileId: String,
+    ) {
+        require(profiles.isNotEmpty()) { "At least one profile is required." }
+        require(profiles.any { it.id == activeProfileId }) { "The active profile must exist." }
+        val encoded = JSONArray().apply {
+            profiles.forEach { profile ->
+                put(JSONObject().apply {
+                    put("id", profile.id)
+                    put("name", profile.name)
+                    put("excludedAccounts", JSONArray(profile.excludedAccounts.distinct().sorted()))
+                    profile.photoPath?.let { put("photoPath", it) }
+                })
+            }
+        }
+        check(
+            preferences.edit()
+                .putString("tracker", data.toJson().toString())
+                .putString("profiles", encoded.toString())
+                .putString("activeProfileId", activeProfileId)
+                .commit(),
+        ) {
+            "Could not save PawBudget data and profile settings."
         }
     }
 }

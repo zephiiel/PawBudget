@@ -249,10 +249,41 @@ fun transactionsForStatementPeriod(
     return transactions.filter { transactionStatementPeriodStart(it, cycleStartDay) == periodStart }
 }
 
+fun transactionsFromPreviousPeriod(
+    transactions: List<Transaction>,
+    month: YearMonth,
+    cycleStartDay: Int,
+): List<Transaction> {
+    val periodStart = periodStartLabel(month, cycleStartDay)
+    return transactions.filter { transactionPeriodStart(it, cycleStartDay) != periodStart }
+}
+
+fun previousUnbilledCreditAmount(
+    statementTransactions: List<Transaction>,
+    month: YearMonth,
+    cycleStartDay: Int,
+    excludedAccounts: Set<String>,
+): Double = transactionsFromPreviousPeriod(statementTransactions, month, cycleStartDay)
+    .filter { it.paymentType == "credit" && !it.isPaid && it.account !in excludedAccounts }
+    .sumOf { it.amount }
+
 fun transactionsExcludingAccounts(
     transactions: List<Transaction>,
     excludedAccounts: Set<String>,
 ): List<Transaction> = transactions.filterNot { it.account in excludedAccounts }
+
+fun budgetRemainingExcludingUnpaidCredit(
+    budgetTotal: Double,
+    transactions: List<Transaction>,
+    excludedAccounts: Set<String>,
+): Double = budgetTotal - transactions
+    .filter { it.account !in excludedAccounts && (it.paymentType != "credit" || it.isPaid) }
+    .sumOf { it.amount }
+
+fun unpaidCreditAmount(transactions: List<Transaction>, excludedAccounts: Set<String>): Double =
+    transactions.filter {
+        it.paymentType == "credit" && !it.isPaid && it.account !in excludedAccounts
+    }.sumOf { it.amount }
 
 fun budgetAfterSelectedTodos(remainingBudget: Double, selectedTodos: List<PeriodTodo>): Double =
     remainingBudget - selectedTodos.sumOf { it.amount ?: 0.0 }
